@@ -67,12 +67,18 @@ struct Args {
     #[arg(long = "target", value_enum, default_value_t = TargetArg::Win64)]
     target: TargetArg,
 
-    /// How hard to work over the code: `0` compiles fastest, `1` lets Cranelift optimise (measured
-    /// on the six-file corpus: 3822 bytes of x64 become 2459, and 55 ms become 180). `2` and `3`
-    /// are this compiler's own back end, which is not written: asking for them is refused.
-    /// How hard the back end works: `0` (the default) compiles fast, `1` runs the optimising
-    /// pipeline, `2` lowers with this compiler's own back end. Linking goes through that back end,
-    /// so a link is level 2 whether or not it is asked for - and another level with a link is
+    /// How hard the back end works: `0` (Cranelift, fastest to compile), `1` (Cranelift's
+    /// optimiser: on the six-file corpus 3822 bytes of x64 become 2459, and 55 ms become 180), `2`
+    /// (this compiler's own back end), `3` refused - a number never means two things, so `3` is the
+    /// caller's mistake rather than a synonym for `2`.
+    ///
+    /// **`2` is the default**, because it lowers everything the front end accepts while Cranelift's
+    /// path refuses four shapes (a `va_arg`, a run-time stack allocation, a `gs:` read, a `double` in
+    /// a variadic call). The completeness costs nothing measurable: 108-110 ms at `2` against
+    /// 110-127 at `0` on a 649-line corpus file. `--explain` is the one exception: what it prints is
+    /// Cranelift's own listing, so it means level 0 unless one is asked for.
+    ///
+    /// A link goes through level 2 whether or not it is asked for - and another level with a link is
     /// refused rather than quietly served by the level the user did not choose.
     #[arg(long = "opt-level", value_name = "N")]
     opt_level: Option<u8>,
@@ -229,6 +235,15 @@ fn compile_command_line() -> ExitCode {
         return ExitCode::from(2);
     }
     let linking = !args.compile_only && !args.preprocess_only && !args.run && !args.explain;
+    // **The default is this compiler's own back end.** It compiles everything the front end accepts,
+    // and the four shapes Cranelift's path refuses - a `va_arg`, a run-time stack allocation, a `gs:`
+    // read and a `double` in a variadic call - are the ones a *default* must not have. The cost is
+    // not measurable: on a 649-line corpus file, 108-110 ms at level 2 against 110-127 at level 0.
+    //
+    // `--explain` is the exception, and it is a fact about the mode rather than a preference: what it
+    // prints is Cranelift's own listing, so a level that does not go through Cranelift has nothing to
+    // show - and asking for the explanation is asking for that listing.
+    let default_level = if args.explain { 0 } else { 2 };
     let opt_level = match (linking, args.opt_level) {
         (_, Some(2)) => 2,
         (true, None) => 2,
@@ -238,7 +253,7 @@ fn compile_command_line() -> ExitCode {
             );
             return ExitCode::from(2);
         }
-        (false, level) => level.unwrap_or(0),
+        (false, level) => level.unwrap_or(default_level),
     };
     let format = xcc::Format::from(args.format);
     if linking {

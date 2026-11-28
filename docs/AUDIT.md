@@ -786,6 +786,34 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M119 - 2026-11-25 - the default that was two defaults, and the fault underneath
+
+`--opt-level 2` is now the default for `-c`: it lowers everything the front end accepts, and the four shapes Cranelift's path
+refuses are the ones a default must not have. **The measurement the decision had been waiting on**: 108-110 ms at `2`
+against 110-127 ms at `0` on a 649-line corpus file - no cost to completeness - with a larger object (22 411 bytes against
+11 061) because this back end has no optimiser yet. (The 60-file corpus loop that came first was worthless: 60 process
+spawns on a 99%-full disk with an antivirus scanning each one swung the same measurement 5x.)
+
+**`--explain` is the documented exception** and it is a fact about the mode, not a preference: what it prints is Cranelift's
+own listing, so it means level 0 unless one is asked for.
+
+**And the flip found a fault.** Making the *library* default `2` as well - so that one number would not mean two things -
+turned `back::jit::tests::aggregates_cross_a_call_on_the_abi` into an access violation. Isolating it: `--run --opt-level 2`
+of the same aggregate shapes works, so the fault is in the **host bridge** of the JIT - JIT'ed code passing or returning an
+aggregate to a Rust function - and not in the calling convention, which `tests/exe.rs` exercises against `clang`'s linker.
+
+So the library default stays `0`, and the comment on `impl Default for Options` says why: *this is a bug's shape, not a
+preference*, with the failing test named. `PLAN.md`'s follow-up list now carries the fault as the first item, with "the two
+defaults differ until it is fixed" written where a reader will meet it. **Two defaults is a disagreement waiting to be
+misread** - the honest alternative to hiding it is to write it down and name the bug that causes it.
+
+**And the `--help` text had two doc comments on one flag**, both stale: "`0` (the default)" (no longer) and "`2` and `3` are
+this compiler's own back end, which is not written: asking for them is refused" - false since `e94be6d`. One comment now, and
+it says what a reader needs: the four levels, the default, the measurement, and the `--explain` exception.
+
+218 unit, 57 parser, 61 exe, 15 real, 6 invalid, 1 crt, 36 CLI, 5 hostile, 6 x64; differential 417 ran / 0 mismatched; fmt
+and clippy clean.
+
 ### M118 - 2026-11-25 - the test that could not fail, and the extern function behind it
 
 Review of the level-0 commit. One bug of mine, and a test of mine that **could not fail**.

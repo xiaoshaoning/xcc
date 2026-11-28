@@ -1257,10 +1257,17 @@ it, and what closing it would take - because a refusal is only worth its reason.
 
 Follow-ups, in the order they should be decided:
 
-- [ ] **Make level 2 the default for `-c`.** The default is currently `0`, so the *default* compiler is the one with four
-      gaps and a message telling the reader to ask for another level. One line, and the refusal messages already point there.
-      Needs a decision on compile time: the measuring stick has `0` at 55 ms and `1` at 180 ms for the six-file corpus; a
-      level-2 default has not been timed against those.
+- [x] **Make level 2 the default for `-c`.** Done: the command line defaults to `2`, and the measurement the decision was
+      waiting on is in - **108-110 ms at `2` against 110-127 ms at `0`** on a 649-line corpus file, so completeness costs
+      nothing measurable; the object is larger (22 411 bytes against 11 061) because this back end has no optimiser yet.
+      `--explain` is the documented exception: its listing is Cranelift's, so it means level 0 unless one is asked for.
+      The *library* default is still `0`, and deliberately - see the item below, which is a fault and not a preference.
+- [ ] **The level-2 JIT fault, found by flipping that default.** `back::jit::tests::aggregates_cross_a_call_on_the_abi` dies
+      with an access violation when the library default is `2`: JIT'ed code passing or returning an aggregate across the
+      bridge to a *host* function. `--run --opt-level 2` of the same shapes is fine, so the fault is in the bridge (the
+      `Jit`'s symbol/ABI path) and not in the calling convention. **This is the first work item**: with it fixed, the
+      library default becomes `2` as well and `Options::default()`'s comment goes away - two defaults is a disagreement
+      waiting to be misread, and it is currently written down as exactly that.
 - [ ] **Say what level 0 is, where a user reads it**: `--help` and `README` - "the fast path, with four named gaps, each
       refused by name with the level that lowers it" - so nobody has to discover the list from an error.
 - [ ] **A test that pins the four by name.** Today they are pinned only by the x64 ratchet's *count*, which says a program

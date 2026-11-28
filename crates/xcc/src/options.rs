@@ -126,7 +126,7 @@ impl Budgets {
 /// What is not here is deliberate: the target is Windows x86-64 (ADR-001, decision 5) and
 /// `long double` is 64-bit, the same as `double` (decision 3). A field that only ever holds one
 /// value is a knob nobody turns.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     /// The C the source is allowed to use.
     pub standard: CStandard,
@@ -136,16 +136,47 @@ pub struct Options {
     pub defines: Vec<String>,
     /// Macros undefined after those defines are installed.
     pub undefines: Vec<String>,
-    /// How hard the back end works over the code: `0` none (the default - compile fast), `1`
-    /// speed. The plan's levels 2 and 3 are *this compiler's own* lowering, which is M10's long
-    /// half and not written: asking for one is refused rather than quietly served by Cranelift, so
-    /// a number never means two things.
+    /// How hard the back end works over the code. `0` and `1` are Cranelift, chosen for compile
+    /// speed; `2` is *this* compiler's back end, which lowers everything the front end accepts - the
+    /// four shapes the Cranelift path refuses (a `va_arg`, a run-time stack allocation, a `gs:` read,
+    /// a `double` in a variadic call) are the ones a default must not have, so **the command line
+    /// defaults to `2`**. This structure's own default is `0` for the reason in
+    /// [`Default for Options`], which is a JIT fault and not a judgement about the back end.
     ///
-    /// Measured on the six-file corpus: level 1 takes 3822 bytes of x64 to 2459, and 55 ms to 180.
+    /// The completeness costs nothing measurable: on a 649-line corpus file, 108-110 ms at `2`
+    /// against 110-127 at `0`. The code it writes is larger than Cranelift's at `-O0` (22 411 bytes
+    /// against 11 061 on that file), because this back end has no optimiser yet - and that is the
+    /// next thing to work on, not a reason to make the incomplete path the default.
+    ///
+    /// `3` is refused rather than quietly served by `2`: a number never means two things.
     pub opt_level: u8,
     /// What `__DATE__` and `__TIME__` say. The epoch by default, so a compilation that sets no
     /// stamp is still deterministic - and nothing downstream has to decide what "unset" means.
     pub stamp: Stamp,
+}
+
+impl Default for Options {
+    /// **`opt_level` is `0` here and `2` on the command line, and that is a bug's shape, not a
+    /// preference.** The library default was going to be `2` as well - the complete back end - and
+    /// flipping it made `back::jit::tests::aggregates_cross_a_call_on_the_abi` die with an access
+    /// violation: the level-2 JIT faults when JIT'ed code passes or returns an aggregate across the
+    /// bridge to a *host* function, which is the one direction only a JIT exercises. `--run` of the
+    /// same shapes at level 2 is fine, so the fault is in the bridge and not the ABI.
+    ///
+    /// Until that is fixed the two defaults differ deliberately: the command line - where a person
+    /// compiles a program and would otherwise meet four gaps - gets `2`, and a host embedding this
+    /// library, whose JIT path has the fault, gets what has been measured to work. The first thing
+    /// to do next is the fault, then this comment goes away.
+    fn default() -> Self {
+        Self {
+            standard: CStandard::default(),
+            budgets: Budgets::default(),
+            defines: Vec::new(),
+            undefines: Vec::new(),
+            opt_level: 0,
+            stamp: Stamp::default(),
+        }
+    }
 }
 
 #[cfg(test)]
