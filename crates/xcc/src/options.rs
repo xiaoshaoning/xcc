@@ -156,24 +156,21 @@ pub struct Options {
 }
 
 impl Default for Options {
-    /// **`opt_level` is `0` here and `2` on the command line, and that is a bug's shape, not a
-    /// preference.** The library default was going to be `2` as well - the complete back end - and
-    /// flipping it made `back::jit::tests::aggregates_cross_a_call_on_the_abi` die with an access
-    /// violation: the level-2 JIT faults when JIT'ed code passes or returns an aggregate across the
-    /// bridge to a *host* function, which is the one direction only a JIT exercises. `--run` of the
-    /// same shapes at level 2 is fine, so the fault is in the bridge and not the ABI.
+    /// Written out rather than derived, because **one field is a decision**: the level. Deriving
+    /// would make `0` the answer - the path with four gaps - and a host that said nothing would get
+    /// the compiler this project does not mean to be the default.
     ///
-    /// Until that is fixed the two defaults differ deliberately: the command line - where a person
-    /// compiles a program and would otherwise meet four gaps - gets `2`, and a host embedding this
-    /// library, whose JIT path has the fault, gets what has been measured to work. The first thing
-    /// to do next is the fault, then this comment goes away.
+    /// The two defaults were briefly different, and this comment said why: flipping the level to `2`
+    /// made the level-2 JIT fault on every call into a host function. The fault was a `rel32`
+    /// written without a range check (see `back::x64::load`), it is fixed, and the command line and
+    /// this structure now agree.
     fn default() -> Self {
         Self {
             standard: CStandard::default(),
             budgets: Budgets::default(),
             defines: Vec::new(),
             undefines: Vec::new(),
-            opt_level: 0,
+            opt_level: 2,
             stamp: Stamp::default(),
         }
     }

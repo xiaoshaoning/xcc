@@ -786,6 +786,44 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M121 - 2026-11-25 - the displacement that was written and hoped
+
+The level-2 JIT fault, from the reproducer to the cause in four measurements:
+
+1. `plain` at level 2: works. `call_host` (any call into a host function): **access violation**.
+2. `call_runtime` (`strlen`, from the C runtime table) at level 2: **works**.
+3. `call_host` at level 0 (Cranelift): **works** - Cranelift has its own far-call stubs.
+4. So it is not the aggregate ABI, which is what the failing test's name had me believe; it is *which* symbol a call
+   reaches, and only on the own back end.
+
+**The cause is two lines** in `back/x64/load.rs`:
+
+```rust
+let relative = (target as isize) - (next as isize);
+std::ptr::write_unaligned(place as *mut i32, relative as i32);
+```
+
+A `call` is `E8 rel32` - two gigabytes either way - and the image is placed near **one** symbol (`symbols.first()`). Every
+C runtime name sits at `0x7ffa…` and a Rust host function in the test binary at `0x7ff7…`, twelve gigabytes apart, so **no
+single placement reaches both**. The subtraction was truncated to `i32` without a range check, and the truncated
+displacement pointed into no page. `gdb` said the same thing in one line: `rip` in memory that cannot be read, and a stack
+of garbage frames.
+
+**The fix is what a linker does**: the image reserves room for a thunk per external name in the code's relocations, and a
+call that does not fit is patched to its thunk - `jmp qword ptr [rip+0]` followed by the address, fourteen bytes that touch
+no register (`mov rax, imm64; jmp rax` would clobber `rax` at a call site, which only *works* because `Op::Call` already
+says it writes `rax`; not clobbering is better than a rule to remember).
+
+**And the two defaults collapse.** The library default is `2` again, so the command line and the API agree, and the comment
+that explained why they differed is deleted. `aggregates_cross_a_call_on_the_abi_at_level_two` is an ordinary test.
+
+**One test had to say its level.** `explain`'s two tests used `Options::default()`; with the default at `2` they got
+"`--explain` at `--opt-level=2` … use `--opt-level=0`". They set level 0 explicitly now, which is what they always meant:
+the listing is Cranelift's, and the test is about the format it prints in.
+
+219 unit, 57 parser, 61 exe, 15 real, 6 invalid, 1 crt, 36 CLI, 5 hostile, 6 x64; differential 417 ran / 0 mismatched; fmt
+and clippy clean.
+
 ### M120 - 2026-11-25 - the fault that stopped being tested
 
 Review of the default change. **One finding, and it is about the review's own last commit**: making `2` the command line's

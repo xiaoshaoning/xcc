@@ -68,7 +68,14 @@ mod tests {
     use crate::options::Options;
 
     fn explanation(source: &str) -> String {
-        let mut compiler = crate::compile::Compile::new(Options::default());
+        // **Level 0, and the test says so.** The listing is Cranelift's - it names virtual registers
+        // and Cranelift's own instruction forms - so a level that does not go through Cranelift has
+        // nothing to explain, and this test is about the *format* the explanation prints in.
+        let options = Options {
+            opt_level: 0,
+            ..Options::default()
+        };
+        let mut compiler = crate::compile::Compile::new(options);
         compiler
             .explain("t.c", source)
             .expect("the explanation of a program that compiles")

@@ -126,6 +126,28 @@ const PAGE_EXECUTE_READ: u32 = 0x20;
 ///
 /// `resolve` answers where a name this unit does not define lives - a C runtime function, a host's
 /// symbol, or a name an earlier unit loaded. The two sections are filled in one allocation, so a
+/// The bytes of one thunk: `jmp qword ptr [rip+0]` and the address after it - fourteen bytes that
+/// touch no register, which is why the shape was chosen over `mov rax, imm64; jmp rax`.
+const THUNK_SIZE: usize = 14;
+
+/// Whether a `rel32` written at `next` (the byte after the four) can name `target`.
+fn fits_in_rel32(target: usize, next: usize) -> bool {
+    let relative = (target as isize) - (next as isize);
+    i32::try_from(relative).is_ok()
+}
+
+/// Write one thunk: `FF 25 00 00 00 00` (`jmp [rip+0]`) followed by the eight-byte address.
+///
+/// # Safety
+/// `at` must be inside the loader's allocation with `THUNK_SIZE` bytes of room.
+#[allow(unsafe_code)]
+unsafe fn write_thunk(at: *mut u8, target: usize) {
+    unsafe {
+        std::ptr::copy_nonoverlapping([0xFFu8, 0x25, 0, 0, 0, 0].as_ptr(), at, 6);
+        std::ptr::write_unaligned(at.add(6).cast::<u64>(), target as u64);
+    }
+}
+
 /// `REL32` from the code to an object here is a subtraction and an absolute address in the data
 /// section is an addition.
 #[allow(unsafe_code)]
@@ -156,7 +178,32 @@ pub(crate) fn load(
     // executable and read-only, data is writable and not executable - and a page has one protection
     // for everything in it. Sixteen bytes would do for alignment; four kilobytes is what keeps
     // `static int n; n++` from faulting on the page holding the code that ran it.
-    let data_start = text.len().div_ceil(PAGE) * PAGE;
+    // **A stub for every name the code may have to reach from far away.** A `call` is `E8 rel32` and
+    // reaches two gigabytes either way; a JIT's image is placed near *one* symbol, and the others are
+    // wherever they are - a Rust host function in the test binary sits twelve gigabytes from
+    // `ucrtbase`, so no single placement reaches both. The image therefore carries a thunk per
+    // external name, exactly as the object writer's import table does, and a call that cannot reach
+    // its target calls the thunk instead.
+    let thunked = {
+        let mut names_of_something_else: Vec<&str> = Vec::new();
+        for function in &functions {
+            for relocation in &function.relocations {
+                let known = functions
+                    .iter()
+                    .any(|inner| inner.name == relocation.symbol)
+                    || data
+                        .symbols
+                        .iter()
+                        .any(|object| object.name == relocation.symbol);
+                if !known && !names_of_something_else.contains(&relocation.symbol.as_str()) {
+                    names_of_something_else.push(relocation.symbol.as_str());
+                }
+            }
+        }
+        names_of_something_else.len()
+    };
+    let thunk_start = text.len();
+    let data_start = (text.len() + thunked * THUNK_SIZE).div_ceil(PAGE) * PAGE;
     let xdata_start = data_start + data.bytes.len();
     let pdata_start = (xdata_start + unwinder.xdata.len()).div_ceil(8) * 8;
     let size = (pdata_start + unwinder.entries.len() * 12).max(1);
@@ -229,6 +276,7 @@ pub(crate) fn load(
             .or_else(|| resolve(name))
     };
 
+    let mut thunks = 0usize;
     for function in &functions {
         for relocation in &function.relocations {
             let Some(target) = place_of(&relocation.symbol, &loaded) else {
@@ -244,7 +292,35 @@ pub(crate) fn load(
                 });
             };
             let place = base + function.start as usize + relocation.offset as usize;
+            // **`rel32` is four bytes and the world is bigger than that.** Writing the subtraction
+            // as an `i32` and hoping was the bug that made every call into a *host* function fault
+            // at level 2: a host function twelve gigabytes from the runtime does not fit, and the
+            // truncated displacement pointed into no page at all. A target that does not fit gets a
+            // thunk, which is what a linker does with the same problem.
+            let mut target = target;
             let next = place + 4;
+            if !fits_in_rel32(target, next) {
+                if thunks == thunked {
+                    return Err(NotYet {
+                        message: format!(
+                            "a thunk for `{}`: the image reserved {thunked} and needed more",
+                            relocation.symbol
+                        ),
+                        span: module
+                            .funcs
+                            .first()
+                            .map_or_else(|| crate::diag::Span::at(0), |func| func.entry_span()),
+                    });
+                }
+                let thunk = base + thunk_start + thunks * THUNK_SIZE;
+                thunks += 1;
+                // SAFETY: the thunk is inside the allocation, in the region reserved for it, and
+                // `THUNK_SIZE` bytes wide.
+                unsafe {
+                    write_thunk((thunk) as *mut u8, target);
+                }
+                target = thunk;
+            }
             let relative = (target as isize) - (next as isize);
             // SAFETY: `place` is inside the text we just copied, and four bytes wide, which is what
             // `REL32` names.

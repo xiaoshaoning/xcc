@@ -1014,16 +1014,12 @@ int twice(int x) { return host_double(x); }",
         aggregates_across_a_call(0);
     }
 
-    /// **The same program at the level the command line now defaults to**, and it is
-    /// `#[ignore]`d because it dies with an access violation: JIT'ed code passing or returning an
-    /// aggregate to a *host* function. Kept as a test rather than a note because the library default
-    /// was its only coverage, and taking that away - which is what making `2` the default on the
-    /// command line did - would have left the fault in no test at all and therefore invisible.
-    ///
-    /// It is the first item in `PLAN.md`'s follow-up list, and it is what keeps
-    /// `Options::default()`'s level at `0`. Run it with `cargo test -- --ignored`.
+    /// **The same program through this compiler's own back end**, which is the level the command
+    /// line defaults to. It was `#[ignore]`d for one commit: every call from JIT'ed code into a
+    /// *host* function faulted, because a `rel32` displacement cannot reach a Rust function that lies
+    /// twelve gigabytes from `ucrtbase` - and the loader wrote the truncated subtraction and hoped.
+    /// It carries a thunk per external name now, which is what a linker does with the same problem.
     #[test]
-    #[ignore = "access violation: the level-2 JIT's host bridge with aggregates - PLAN.md M10.5"]
     fn aggregates_cross_a_call_on_the_abi_at_level_two() {
         aggregates_across_a_call(2);
     }

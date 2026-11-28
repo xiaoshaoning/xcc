@@ -1262,12 +1262,16 @@ Follow-ups, in the order they should be decided:
       nothing measurable; the object is larger (22 411 bytes against 11 061) because this back end has no optimiser yet.
       `--explain` is the documented exception: its listing is Cranelift's, so it means level 0 unless one is asked for.
       The *library* default is still `0`, and deliberately - see the item below, which is a fault and not a preference.
-- [ ] **The level-2 JIT fault, found by flipping that default.** `back::jit::tests::aggregates_cross_a_call_on_the_abi` dies
+- [x] **The level-2 JIT fault, found by flipping that default.** `back::jit::tests::aggregates_cross_a_call_on_the_abi` dies
       with an access violation when the library default is `2`: JIT'ed code passing or returning an aggregate across the
       bridge to a *host* function. `--run --opt-level 2` of the same shapes is fine, so the fault is in the bridge (the
-      `Jit`'s symbol/ABI path) and not in the calling convention. **This is the first work item**: with it fixed, the
-      library default becomes `2` as well and `Options::default()`'s comment goes away - two defaults is a disagreement
-      waiting to be misread, and it is currently written down as exactly that.
+      `Jit`'s symbol/ABI path) and not in the calling convention. **Fixed**: the loader wrote a `rel32` displacement
+      without a range check (`relative as i32`), and a host function twelve gigabytes from `ucrtbase` does not fit - the
+      truncated displacement pointed into no page. The image now carries a **thunk per external name** (`jmp [rip+0]` plus
+      the address, fourteen bytes, no register touched), which is what a linker does with the same problem. Two facts pin
+      it: `call_runtime` worked at level 2 and `call_host` did not, and level 0 (Cranelift, which has its own far-call
+      stubs) worked for both. The library default is `2` now, so the command line and the API agree, and
+      `aggregates_cross_a_call_on_the_abi_at_level_two` is an ordinary test instead of an `#[ignore]`d reproducer.
 - [ ] **Say what level 0 is, where a user reads it**: `--help` and `README` - "the fast path, with four named gaps, each
       refused by name with the level that lowers it" - so nobody has to discover the list from an error.
 - [ ] **A test that pins the four by name.** Today they are pinned only by the x64 ratchet's *count*, which says a program
