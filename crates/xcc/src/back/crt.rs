@@ -502,16 +502,21 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
 
 /// Why a name the headers declare cannot be called by a JIT on this machine, when the answer is known.
 ///
-/// Two different facts, one question. `UNAVAILABLE` is the names no Windows runtime exports; the
-/// second is the names the *classic* runtime lacks while the universal one has them - which is a
-/// property of which runtime a JIT loads, not of the name. Both are ours to explain: a reader who
-/// wrote `log2` should not have to discover that this runtime is the older one.
+/// Why a name the program calls is not here, when the name is one the headers declare.
+///
+/// `UNAVAILABLE` is the measured list of names **no** Windows runtime exports, with the reason each
+/// is absent. Everything else in `C_RUNTIME` that is missing is a property of *which* runtime a JIT
+/// loaded, and the sentence says only that - it used to add "though the universal runtime has it",
+/// which was a claim this function never checked and which is **false** for every name in neither
+/// table: `--run` on a program calling `snprintf` said the universal runtime had it, and the
+/// measurement says neither does. A message that asserts a fact nobody measured is the same error as
+/// a comment that describes a check the code does not make.
 pub(crate) fn missing_reason(name: &str) -> Option<&'static str> {
     if let Some((_, reason)) = UNAVAILABLE.iter().find(|(absent, _)| *absent == name) {
         return Some(reason);
     }
     C_RUNTIME.contains(&name).then_some(
-        "the C runtime `--run` loads does not export this name, though the headers declare it and the universal runtime has it; link the program instead of running it",
+        "`--run` loads one C runtime and that one does not export this name; link the program instead of running it",
     )
 }
 
@@ -646,18 +651,20 @@ mod tests {
             universal < total && classic < total,
             "one runtime now covers all {total} names, which changes what `--run` can promise"
         );
-        // The two the orders disagree about, in both directions. `printf` is why the classic runtime
-        // is tried first; `snprintf` is in neither, which is why `--run` refuses it by name.
+        // **The one pair the order rests on.** `printf` is why the classic runtime is tried first: it
+        // exports the `printf` family under those names and the universal runtime exports the
+        // `__stdio_common_*` spellings a compiler's `<stdio.h>` wraps. If that flips, the comment on
+        // `LIBRARIES` is describing an order nobody measured.
         assert!(
             platform::exports("msvcrt.dll", "printf")
                 && !platform::exports("ucrtbase.dll", "printf"),
             "the reason the classic runtime comes first no longer holds"
         );
-        assert!(
-            !platform::exports("ucrtbase.dll", "snprintf")
-                && !platform::exports("msvcrt.dll", "snprintf"),
-            "a runtime gained `snprintf`, so the refusal `--run` quotes for it is out of date"
-        );
+        // **Nothing about `snprintf` here**, and the first version of this test had it: whether one
+        // runtime or neither has a name is not a fact any code of ours reads. What the code rests on
+        // is the pair above - the classic runtime has `printf` and the universal one does not - and
+        // the count, because with a runtime that had everything there would be no choice to make. A
+        // test for a fact nothing uses fails for a change that means nothing.
     }
 
     #[test]

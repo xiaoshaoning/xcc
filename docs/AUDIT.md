@@ -786,6 +786,39 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M116 - 2026-11-25 - the sentence that claimed a measurement
+
+Review of the measurement commit. Two findings: a diagnostic that asserted a fact it never checked, and a test that pinned a
+fact nothing uses.
+
+**The message.** `missing_reason` said, of any header name the loaded runtime lacks:
+
+> the C runtime `--run` loads does not export this name, though the headers declare it **and the universal runtime has it**
+
+The second half was never checked, and it is false for every name in neither table - which is what `--run` printed for
+`snprintf` in the very commit that had just measured `snprintf` to be in neither:
+
+```
+xcc: `snprintf` is not defined ... - the C runtime `--run` loads does not export this name,
+     though the headers declare it and the universal runtime has it; link the program instead of running it
+```
+
+Same error as a comment describing a check the code does not make, in the one place a reader has least reason to doubt it:
+an error message. Now it says what the JIT actually knows - "`--run` loads one C runtime and that one does not export this
+name" - and the `UNAVAILABLE` list still carries its measured reasons for the names no runtime has.
+
+**And the test pinned a fact nothing uses.** Its last assertion was `snprintf` in neither runtime, which the message no longer
+mentions and no code reads: it would fail for a Windows update that means nothing to this compiler. What the order on
+`LIBRARIES` actually rests on is one pair - the classic runtime exports `printf` and the universal one does not - and the
+count, because a runtime that had everything would make the choice unnecessary. Those two stay; the third is a comment
+explaining why it is not an assertion.
+
+**The general shape, third time this arc**: a fact written down twice disagrees with itself (the attribute list, the
+`import_for` pair, the support table's `const`, and now a message asserted a table it never consulted). The fix is the same
+every time - make the message say what the code knows, and let the measurement live in one place.
+
+218 unit, 61 exe, 35 CLI, 5 hostile; fmt and clippy clean.
+
 ### M115 - 2026-11-25 - a measurement, and the instrument that lied
 
 The next piece of work was `--run` choosing its C runtime by what the program calls (M34, designed and not started). Before
