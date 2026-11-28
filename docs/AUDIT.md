@@ -786,6 +786,32 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M124 - 2026-11-25 - the comment that said "every one" and the loop that held two
+
+Review of the gap-naming commit. Two findings, both the shape this project keeps meeting: a claim wider than its check.
+
+**"And every one of them compiles at the level the command line now defaults to."** The loop under that comment asserted
+**two** of the four programs - the VLA and the `gs:` read - because only those two were spelled without a header at the time.
+The comment said "every one". That is the same error as a comment describing a check the code does not make, in a test whose
+purpose is to hold four facts: `va_arg` and a `float` in a variadic call could have stopped lowering at level 2 without this
+test noticing. All four are in the loop now, and they pass - which is the measurement that makes the sentence true.
+
+**And the README's lowering row carried three stale numbers and one stale exception**:
+
+```
+443 of the 464 corpus programs      -> 445 of the 465 comparable ones (the 466th is pp_pptr)
+3.49x clang -O2's code size         -> 3.149x
+"except a file-scope initialiser that holds an address"  -> closed in e94be6d
+the ceiling "80 336"                -> 81 950, which is what tests/x64.rs holds today
+```
+
+Every one of those was true when it was written, which is what makes stale numbers worse than missing ones: a reader trusts a
+number that a gate has since moved past. The row now ends by saying so - "every number in this row was stale once, and the
+gate is what noticed" - because the mechanism that catches them is the test printing its own numbers on every run, not a
+careful reader.
+
+219 unit, 58 parser, 61 exe, 36 CLI; fmt and clippy clean.
+
 ### M123 - 2026-11-25 - the four gaps get names, and the README's stale asymmetry
 
 The last two items of M10.5's checklist.

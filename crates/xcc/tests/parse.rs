@@ -580,10 +580,22 @@ fn the_four_shapes_cranelift_refuses_are_named() {
         "{variadic_float}"
     );
 
-    // And every one of them compiles at the level the command line now defaults to.
+    // **And every one of the four compiles at the level the command line now defaults to** - all
+    // four, because the comment said "every one" while the loop held two, which is the same error as
+    // a comment describing a check the code does not make. Each of these is the program above, so a
+    // gap that moved from "Cranelift cannot" to "nothing can" fails here rather than in a user's
+    // build.
     for source in [
+        "typedef char *va_list;
+         int first(int n, ...) {
+             va_list ap;
+             __builtin_va_start(ap, n);
+             return __builtin_va_arg(ap, int);
+         }",
         "int f(int n) { char a[n]; return a[0]; }",
         "unsigned long long f(void) { return __readgsqword(0x30); }",
+        "int printf(const char *format, ...);
+         int f(void) { return printf(\"%f\", 1.5); }",
     ] {
         assert!(
             parses(source),
