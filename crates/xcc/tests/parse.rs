@@ -1047,8 +1047,12 @@ fn mistakes_are_reported_once_with_a_place() {
         "an array's size must be greater than zero",
     );
     refuses(
+        // `[0]` is the *flexible* spelling now - the SDK's own `BYTE SerialNumber[0]` at the end of
+        // a struct - so the reason a *variable* cannot have one changed from "greater than zero" to
+        // the one that is true: an object is not of unknown length. `a_flexible_array_may_be_written_
+        // as_zero` below is the case that must keep working.
         "int f(void) { int a[0]; return 0; }",
-        "an array's size must be greater than zero",
+        "an array with no size cannot be a variable",
     );
     // An object past the budget is refused, for a local and a global alike: the back end's frame
     // slot takes a `u32`, and a host compiling unfamiliar code wants a smaller ceiling than that.

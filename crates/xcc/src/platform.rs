@@ -45,8 +45,35 @@ pub fn platform_directories() -> Vec<PathBuf> {
         add(PathBuf::from(candidate));
     }
 
-    // Visual Studio: the C runtime's headers are three directories below the toolset's version,
-    // which is a name nobody should have to spell - so the newest toolset that has them wins.
+    for directory in windows_sdk_directories() {
+        add(directory);
+    }
+
+    directories
+}
+
+/// The Windows SDK's own directories - the *toolset's* headers and the Kits' three - and **nothing
+/// else**.
+///
+/// Separate from [`platform_directories`] because the two answer different questions, and a test that
+/// used the first was measuring a chimera: on a machine with mingw the search found mingw's
+/// `process.h` before the SDK's, so the SDK fixtures compiled a mixture of two C runtimes here and the
+/// real SDK on CI, where mingw is absent - and CI is where it broke. A caller that means "the
+/// platform's own headers" asks for these; a compiler looking for `<unistd.h>` as well asks for
+/// [`platform_directories`].
+///
+/// Order, again: the toolset first, because the Kits' headers include `vcruntime*.h`, which only the
+/// toolset has; then the Kits, newest version first, `ucrt` (the C runtime), `shared` and `um` (the
+/// API).
+pub fn windows_sdk_directories() -> Vec<PathBuf> {
+    let mut directories: Vec<PathBuf> = Vec::new();
+    let mut add = |path: PathBuf| {
+        if path.is_dir() && !directories.contains(&path) {
+            directories.push(path);
+        }
+    };
+    // The C runtime's headers are three directories below the toolset's version, which is a name
+    // nobody should have to spell - so the newest toolset that has them wins.
     let visual_studio = PathBuf::from("C:/Program Files/Microsoft Visual Studio/2022");
     for edition in ["Community", "Professional", "Enterprise", "BuildTools"] {
         let toolsets = visual_studio.join(edition).join("VC/Tools/MSVC");
@@ -60,9 +87,6 @@ pub fn platform_directories() -> Vec<PathBuf> {
             add(version.join("include"));
         }
     }
-
-    // The Windows SDK's own three directories, again newest first: `ucrt` is the C runtime's headers,
-    // `um` and `shared` are the API's.
     let kits = PathBuf::from("C:/Program Files (x86)/Windows Kits/10/Include");
     if let Ok(entries) = std::fs::read_dir(&kits) {
         let mut versions: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
@@ -74,7 +98,6 @@ pub fn platform_directories() -> Vec<PathBuf> {
             }
         }
     }
-
     directories
 }
 

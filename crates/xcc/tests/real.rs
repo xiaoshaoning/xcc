@@ -709,8 +709,15 @@ int main(void) { return 0; }
     }
 }
 
+/// The Windows SDK's own directories, **without** mingw - which is the difference CI found.
+///
+/// `platform_directories()` also lists mingw's, and it comes first, so a fixture here compiled
+/// mingw's `process.h` and the SDK's `windows.h` in one translation unit: two C runtimes' headers,
+/// and a chain that CI - which has no mingw - never sees the same way. It compiled here and failed
+/// there, on `<vcruntime_startup.h>`. Asking for the SDK alone is what makes a run on this machine
+/// the same measurement as a run on any other.
 fn windows_sdk() -> Option<Vec<PathBuf>> {
-    let directories = xcc::platform::platform_directories();
+    let directories = xcc::platform::windows_sdk_directories();
     if !directories
         .iter()
         .any(|path| path.join("windows.h").is_file())

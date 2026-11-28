@@ -34,6 +34,32 @@
 #define _CRT_END_C_HEADER
 #endif
 
+/* The calling-convention spelling the SDK's own prototypes use: `<ucrt/corecrt_startup.h>` writes
+ * `int __CRTDECL _initialize_narrow_environment(void);` and the toolset is where `__CRTDECL` comes
+ * from. It is `__cdecl` on this target and the words mean the same thing to this compiler, which is
+ * why the definition is a rename and not a feature. Found the way the rest of this file was found:
+ * by compiling `<process.h>` against the Kits alone and reading what the diagnostic named. */
+#ifndef __CRTDECL
+#define __CRTDECL __cdecl
+#endif
+
+/* `corecrt.h` builds `_CRT_OBSOLETE(x)` out of this, so a program that uses a name Microsoft retired -
+ * `_getpid` is one, at `<process.h>`'s own line - needs the spelling to exist. No header in the SDK
+ * defines it; the toolset's `vcruntime.h` does. `__declspec(deprecated(...))` is read and dropped like
+ * every other `__declspec`, which is the honest treatment: this compiler has no deprecation notices
+ * to print. */
+#ifndef _CRT_DEPRECATE_TEXT
+#define _CRT_DEPRECATE_TEXT(_Text) __declspec(deprecated(_Text))
+#endif
+
+/* And the same for the one the SDK *uses* 135 times and defines nowhere: `corecrt.h` writes
+ * `_CRT_INSECURE_DEPRECATE(_wsopen_s)` in front of every prototype whose name ends in `_s`, and the
+ * definition is the toolset's. Without it, `<process.h>` reports "expected a type specifier" at each
+ * of them - 135 times, in one file, which is how a missing macro announces itself. */
+#ifndef _CRT_INSECURE_DEPRECATE
+#define _CRT_INSECURE_DEPRECATE(_Replacement)                                           _CRT_DEPRECATE_TEXT("This function or variable may be unsafe. Consider using "                          #_Replacement " instead. See online help for details.")
+#endif
+
 /* The types `corecrt.h` uses before it defines anything of its own. */
 #ifndef _SIZE_T_DEFINED
 #define _SIZE_T_DEFINED

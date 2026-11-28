@@ -26,6 +26,12 @@
 
 void _mm_mfence(void);
 
+/* The same instruction under Microsoft's own name, which is what `<winnt.h>` means by
+ * `MemoryBarrier()` - so a program that includes the SDK and one that includes this header reach one
+ * instruction by two spellings, and a compiler that knew only one of them linked a program with an
+ * undefined symbol in it. */
+void __faststorefence(void);
+
 /* `psdk_inc/intrin-impl.h`'s `_Interlocked*` family, 32-bit `long`, which is `__LONG32` there. */
 long _InterlockedCompareExchange(long volatile *Destination, long ExChange, long Comperand);
 long _InterlockedExchange(long volatile *Target, long Value);

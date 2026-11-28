@@ -225,6 +225,10 @@ impl Value {
 /// includes the header and a program that does not are the same program.
 const INTRINSICS: &[(&str, &str, &[&str])] = &[
     ("_mm_mfence", "void", &[]),
+    // The same instruction under Microsoft's own name, which is what `MemoryBarrier()` in the
+    // Windows SDK is. The back end lowers both to `mfence`; the table is here because the rule is
+    // that a name this compiler's headers declare is a name this compiler knows.
+    ("__faststorefence", "void", &[]),
     (
         "_InterlockedCompareExchange",
         "long",
@@ -2633,10 +2637,17 @@ impl Parser<'_> {
                     (Some(size), _) if size > 0 => {
                         suffixes.push(Wrapper::Array(Some(size as u64)));
                     }
+                    // `T name[0]` is the *other* spelling of a flexible array: C99 6.7.5.2p1 says a
+                    // size is greater than zero, and Microsoft's and GNU's compilers have both
+                    // accepted zero as "as many as fit" for thirty years. The Windows SDK writes it
+                    // in `<um/winioctl.h>` (`BYTE SerialNumber[0]`), and the platform's own headers
+                    // are the definition of what this compiler has to read. A zero-length array is
+                    // what `[]` already means here, so the two spellings take the same path.
+                    (Some(0), _) => suffixes.push(Wrapper::Array(None)),
                     (Some(_), _) => {
-                        // C99 6.7.5.2p1: an array's size is greater than zero. One is used after the
-                        // diagnostic because nothing will read it - the declaration is refused - and
-                        // a zero-sized object must not be built on the way.
+                        // A size that is *negative*, which no extension reaches: one is used after
+                        // the diagnostic because nothing will read it, and a zero-sized object must
+                        // not be built on the way.
                         let span = self.span();
                         self.error(span, "an array's size must be greater than zero");
                         suffixes.push(Wrapper::Array(Some(1)));

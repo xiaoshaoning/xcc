@@ -338,6 +338,14 @@ const PREDEFINED: &[(&str, &str)] = &[
     ("__x86_64__", "1"),
     ("__x86_64", "1"),
     ("_M_X64", "100"),
+    // **"This compiler has the nameless `struct`/`union` extension."** That is all the Windows SDK
+    // asks it, and the answer is yes - `<um/winnt.h>` writes `LARGE_INTEGER` as a union of an
+    // unnamed struct and a named one, and `NONAMELESSUNION` is what a compiler that could not read
+    // that would need: without this, `DUMMYSTRUCTNAME` expands to `s`, so `i.LowPart` - which real
+    // Windows code writes, `mimalloc` and `sqlite` both - is not a member of the union at all. The
+    // spelling is Microsoft's and says nothing else; measured by compiling the SDK's own headers
+    // and reading which of the two branches they took.
+    ("_MSC_EXTENSIONS", "1"),
     ("_M_AMD64", "100"),
     // How this target spells its own typedefs. These are facts about `<stddef.h>` - `ptrdiff_t` is
     // `long long` here and `size_t` is `unsigned long long` - and the *spelling* is what a header

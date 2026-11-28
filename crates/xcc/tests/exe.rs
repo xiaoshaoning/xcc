@@ -102,6 +102,33 @@ fn a_stack_allocation_answers_to_the_names_programs_write() {
 /// The numbers are the ones a `gcc` build of the same source prints (`8 8 8 1 4`), and the last one
 /// is the same fact `sizeof` is tested on: an operand in an unevaluated context does not happen -
 /// `__alignof(n++)` may not increment `n`.
+/// **A zero-length array is the flexible member's other spelling**, and the fence is an
+/// instruction.
+///
+/// Both came from compiling the real Windows SDK, and both are checked here as behaviour rather
+/// than as acceptance. `struct S { int n; char tail[0]; }` is what `<um/winioctl.h>` writes, and it
+/// takes no bytes - the same struct with `char tail[]` has the same size, which is the assertion.
+/// `__faststorefence()` is `MemoryBarrier()` in `<winnt.h>`: an MSVC intrinsic with no body in any
+/// library, so a program that calls it either gets an `mfence` from this compiler or a link error.
+#[test]
+#[cfg(target_os = "windows")]
+fn a_flexible_member_may_be_written_as_zero_and_a_fence_is_an_instruction() {
+    let program = r#"#include <stdio.h>
+struct Empty { int n; char tail[0]; };
+struct Open  { int n; char tail[]; };
+int main(void) {
+    __faststorefence();
+    _mm_mfence();
+    printf("%d %d %d\n", (int)sizeof(struct Empty), (int)sizeof(struct Open), (int)sizeof(int));
+    return 0;
+}
+"#;
+    let out = run_linked("fence-and-flexible", program, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let printed = String::from_utf8_lossy(&out.stdout).replace("\r", "");
+    assert_eq!(printed, "4 4 4\n");
+}
+
 #[test]
 #[cfg(target_os = "windows")]
 fn the_alignment_of_a_type_or_an_expression() {

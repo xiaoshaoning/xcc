@@ -506,6 +506,14 @@ impl Encoder<'_> {
         self.operands = op.operands();
         self.encoded = format!("{op:?}");
         match op {
+            // `mfence`: `0F AE F0`. Three bytes, and the only instruction this compiler emits that
+            // touches no register at all - which is why it appears in neither `defined` nor
+            // `operands`, and why the allocator cannot get it wrong.
+            Op::Fence => {
+                self.byte(0x0F);
+                self.byte(0xAE);
+                self.byte(0xF0);
+            }
             Op::Const { dst, value } => {
                 let register = self.destination(*dst);
                 self.mov_imm(register, *value);

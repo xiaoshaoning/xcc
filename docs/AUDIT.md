@@ -786,6 +786,54 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M114 - 2026-11-25 - five red runs I did not look at, and the chimera the fixtures were compiling
+
+Asked to check CI, I found it failing since `443025c` - **five consecutive runs** - and the reason it took five: I pushed and
+moved on. That is the first finding and the worst one; the tool exists (the public Actions API needs no token) and the rule
+"every commit ends all tests green" does not mean "the tests I ran".
+
+**The error was `cannot find vcruntime_startup.h`**, from `<process.h>`, in sqlite and lua. Reproduced on this machine in one
+command - by passing only the Kits' directories:
+
+```
+xcc -c -I<kits>/ucrt -I<kits>/shared -I<kits>/um pr.c     # pr.c is `#include <process.h>`
+corecrt_startup.h:13:2: error: cannot find `vcruntime_startup.h`
+```
+
+**And why it never failed here: the fixtures were compiling a chimera.** `windows_sdk()` returned
+`platform_directories()`, which lists **mingw first** - so locally `<process.h>` came from mingw, whose chain has no
+`vcruntime_startup.h`; on CI, where mingw is not installed, the SDK's own `process.h` was reached and the file was missing.
+A test whose input depends on which machine runs it is the same error as one that needs a machine's SDK, one step subtler:
+both runs are green-looking, and they compile *different headers*. `platform::windows_sdk_directories()` now answers "the
+SDK alone" (toolset first, then the Kits' `ucrt`, `shared`, `um`, newest first) and the fixtures ask for exactly that, so a
+run here is the same measurement as a run anywhere.
+
+Six gaps then, each found by compiling and reading the name in the diagnostic, in order:
+
+- **`vcruntime_startup.h`** - a fallback header. My first version was **empty** and said so, with a paragraph proving nothing
+  in `corecrt_startup.h` needed it; the next compile answered `_crt_argv_mode` is an enum from that file. An empty header is
+  a claim, and a claim about a file I cannot read on this machine was wrong within one command.
+- **`__CRTDECL`** - `#define __CRTDECL __cdecl`, which the SDK's own prototypes use; the toolset is its home.
+- **`_CRT_DEPRECATE_TEXT`** - what `corecrt.h` builds `_CRT_OBSOLETE` out of, defined nowhere in the SDK.
+- **`_CRT_INSECURE_DEPRECATE`** - used **135 times** in `corecrt.h` and defined nowhere in the SDK; without it every
+  `_s` prototype in `<process.h>` reported "expected a type specifier".
+- **`_MSC_EXTENSIONS`** - the whole reason `i.LowPart` "is not a member": `<shared/ntdef.h>` writes `DUMMYSTRUCTNAME s`
+  instead of an unnamed member unless a compiler says it has the nameless `struct`/`union` extension. This compiler has it,
+  so the answer is yes, and the comment says exactly what is being claimed.
+- **`T name[0]`** - the other spelling of a flexible member, which `<um/winioctl.h>` writes (`BYTE SerialNumber[0]`). It
+  means what `[]` means here; a *variable* with a zero-length array is still refused, and the test that pinned the old
+  message now pins the true one ("an array with no size cannot be a variable").
+
+**And one instruction.** sqlite then failed at link on `__faststorefence` - `MemoryBarrier()` in `<winnt.h>`, an MSVC
+*intrinsic* with no body in any library. So `Op::Fence`: one variant, three bytes (`0F AE F0`), no operands, and the two
+spellings that reach it (`__faststorefence`, `_mm_mfence`) listed in one function whose comment says why a third name must not
+be added there carelessly. `__faststorefence` promises ordering of stores; `mfence` orders everything, which is never weaker.
+
+**The claim now**: all **15** real-fixture tests pass with the SDK alone - sqlite, lua, tre and the new `win32` included -
+which is the same header set CI compiles. 217 unit, 57 parser, 61 exe (+1: the flexible member and the fence as behaviour),
+15 real, 6 invalid, 1 crt, 35 CLI, 5 hostile, 6 x64, 4 bcc20-sys; the differential corpus 417 ran / 0 mismatched; `.text`
+75 396 unchanged; fmt and clippy clean.
+
 ### M113 - 2026-11-25 - the twelfth fixture, and the first one that calls the platform
 
 `win32` is the first fixture that **uses** the SDK rather than including it, and the first one whose oracle was not needed to

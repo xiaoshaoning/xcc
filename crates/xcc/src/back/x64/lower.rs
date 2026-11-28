@@ -114,6 +114,12 @@ fn lower_function(
     })
 }
 
+/// The two spellings of `mfence` a program reaches for, and nothing else: a name that is a *call*
+/// everywhere it appears would become a fence here if this list grew carelessly.
+fn is_a_memory_fence(name: &str) -> bool {
+    matches!(name, "__faststorefence" | "_mm_mfence")
+}
+
 /// An address the lowering can make once and reuse.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Address {
@@ -1016,50 +1022,61 @@ impl FunctionLowering<'_> {
                 variadic,
                 ..
             } => {
-                let arguments = args.clone();
-                let args: Vec<VReg> = args.iter().map(|arg| self.reg_for(*arg)).collect();
-                for (register, argument) in args.iter().zip(arguments.iter()) {
-                    let class = self.class_of(func.value(*argument).ty);
-                    self.classify(*register, class);
-                }
-                let dst = result.map(|result| {
-                    let register = self.reg_for(result);
-                    let class = self.class_of(func.value(result).ty);
-                    self.classify(register, class);
-                    register
-                });
-                let (size, signed) = match result {
-                    Some(result) => {
-                        let ty = func.value(*result).ty;
-                        if self.class_of(ty) == Class::Float {
-                            (self.float_size(ty), false)
-                        } else {
-                            self.width(ty, span)?
-                        }
+                // **A fence is an instruction, not a call.** The two names are in `Op::Fence`'s own
+                // comment: an MSVC intrinsic has no body in any library, so before this a program
+                // that included `winnt.h` linked to nothing and said so, with the intrinsic's name.
+                if self
+                    .direct_calls
+                    .get(callee)
+                    .is_some_and(|name| is_a_memory_fence(name))
+                {
+                    ops.push(Op::Fence);
+                } else {
+                    let arguments = args.clone();
+                    let args: Vec<VReg> = args.iter().map(|arg| self.reg_for(*arg)).collect();
+                    for (register, argument) in args.iter().zip(arguments.iter()) {
+                        let class = self.class_of(func.value(*argument).ty);
+                        self.classify(*register, class);
                     }
-                    // A call that returns nothing has neither, and the encoder never asks.
-                    None => (0, false),
-                };
-                // A callee whose only use is this call is a direct call: `call rel32` names the
-                // symbol and no address is materialised. Anything else - a pointer held in a
-                // variable, passed in, read from a table - is called through a register.
-                match self.direct_calls.get(callee).cloned() {
-                    Some(name) => ops.push(Op::Call {
-                        dst,
-                        name,
-                        args,
-                        size,
-                        signed,
-                        variadic: *variadic,
-                    }),
-                    None => ops.push(Op::CallIndirect {
-                        dst,
-                        callee: self.reg_for(*callee),
-                        args,
-                        size,
-                        signed,
-                        variadic: *variadic,
-                    }),
+                    let dst = result.map(|result| {
+                        let register = self.reg_for(result);
+                        let class = self.class_of(func.value(result).ty);
+                        self.classify(register, class);
+                        register
+                    });
+                    let (size, signed) = match result {
+                        Some(result) => {
+                            let ty = func.value(*result).ty;
+                            if self.class_of(ty) == Class::Float {
+                                (self.float_size(ty), false)
+                            } else {
+                                self.width(ty, span)?
+                            }
+                        }
+                        // A call that returns nothing has neither, and the encoder never asks.
+                        None => (0, false),
+                    };
+                    // A callee whose only use is this call is a direct call: `call rel32` names the
+                    // symbol and no address is materialised. Anything else - a pointer held in a
+                    // variable, passed in, read from a table - is called through a register.
+                    match self.direct_calls.get(callee).cloned() {
+                        Some(name) => ops.push(Op::Call {
+                            dst,
+                            name,
+                            args,
+                            size,
+                            signed,
+                            variadic: *variadic,
+                        }),
+                        None => ops.push(Op::CallIndirect {
+                            dst,
+                            callee: self.reg_for(*callee),
+                            args,
+                            size,
+                            signed,
+                            variadic: *variadic,
+                        }),
+                    }
                 }
             }
         }

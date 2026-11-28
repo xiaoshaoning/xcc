@@ -263,10 +263,20 @@ const BRIDGE_HEADERS: &[(&str, Disposition)] = &[
 /// **Visual Studio toolset** rather than to the SDK: a machine with the SDK and no Visual Studio can
 /// find `windows.h` and cannot compile it, which is what CI reported the first time the SDK fixtures
 /// were allowed to run there.
-const FALLBACK_HEADERS: &[(&str, Disposition)] = &[(
-    "vcruntime.h",
-    Disposition::Shipped(include_str!("../include/vcruntime.h")),
-)];
+const FALLBACK_HEADERS: &[(&str, Disposition)] = &[
+    (
+        "vcruntime.h",
+        Disposition::Shipped(include_str!("../include/vcruntime.h")),
+    ),
+    // The SDK's `<process.h>` includes `<corecrt_startup.h>`, which includes this - and it is the
+    // toolset's file, like `vcruntime.h`. Found by CI: a machine with no mingw searches the SDK's
+    // `process.h` and this header was missing, while a machine with mingw never reached it because
+    // mingw's `process.h` came first. See the header for why it can be empty.
+    (
+        "vcruntime_startup.h",
+        Disposition::Shipped(include_str!("../include/vcruntime_startup.h")),
+    ),
+];
 
 /// A header this compiler provides only when nothing else has it.
 fn fallback(name: &str) -> Option<&'static str> {

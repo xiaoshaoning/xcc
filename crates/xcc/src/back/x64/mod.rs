@@ -217,6 +217,14 @@ pub(crate) enum Op {
         offset: i32,
         size: u8,
     },
+    /// `mfence`: every access before it is complete before any access after it.
+    ///
+    /// Two names reach it, and neither is a function: the Windows SDK's `<um/winnt.h>` defines
+    /// `MemoryBarrier()` as `__faststorefence` - an MSVC *intrinsic*, so it has no body in any
+    /// library and sqlite's Windows layer calls it - and this compiler's own `<x86intrin.h>` spells
+    /// the same instruction `_mm_mfence`. `__faststorefence` promises less (it orders stores);
+    /// ordering loads too is never weaker, and it is one byte of instruction either way.
+    Fence,
     /// A compare-and-swap at `[pointer]`, of `size` bytes: if the object equals `expected` it
     /// becomes `desired`, and `dst` is the value read - which equals `expected` exactly when the
     /// swap happened. The one machine operation atomic arithmetic is built from; everything else is
@@ -453,7 +461,8 @@ impl Op {
             Op::StoreLocal { .. }
             | Op::StoreMemory { .. }
             | Op::StoreFloat { .. }
-            | Op::StackRestore { .. } => None,
+            | Op::StackRestore { .. }
+            | Op::Fence => None,
         }
     }
 
@@ -466,6 +475,7 @@ impl Op {
             | Op::SymbolAddress { .. }
             | Op::ThreadAddress { .. }
             | Op::LoadLocal { .. }
+            | Op::Fence
             | Op::StackMark { .. } => Vec::new(),
             // The offset is a register the read *uses*, and leaving it out is the mistake the
             // `AtomicCas` note below records: an operand the allocator does not know about ends its
