@@ -1011,6 +1011,24 @@ int twice(int x) { return host_double(x); }",
     /// the oracle here, in both directions.
     #[test]
     fn aggregates_cross_a_call_on_the_abi() {
+        aggregates_across_a_call(0);
+    }
+
+    /// **The same program at the level the command line now defaults to**, and it is
+    /// `#[ignore]`d because it dies with an access violation: JIT'ed code passing or returning an
+    /// aggregate to a *host* function. Kept as a test rather than a note because the library default
+    /// was its only coverage, and taking that away - which is what making `2` the default on the
+    /// command line did - would have left the fault in no test at all and therefore invisible.
+    ///
+    /// It is the first item in `PLAN.md`'s follow-up list, and it is what keeps
+    /// `Options::default()`'s level at `0`. Run it with `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "access violation: the level-2 JIT's host bridge with aggregates - PLAN.md M10.5"]
+    fn aggregates_cross_a_call_on_the_abi_at_level_two() {
+        aggregates_across_a_call(2);
+    }
+
+    fn aggregates_across_a_call(opt_level: u8) {
         #[repr(C)]
         #[derive(Clone, Copy)]
         struct Tiny {
@@ -1079,7 +1097,11 @@ int twice(int x) { return host_double(x); }",
             ("host_make_wide", host_make_wide as *const u8),
             ("host_pair_after", host_pair_after as *const u8),
         ];
-        let mut jit = unsafe { Jit::with_options(symbols, &Options::default()) }.expect("a JIT");
+        let options = Options {
+            opt_level,
+            ..Options::default()
+        };
+        let mut jit = unsafe { Jit::with_options(symbols, &options) }.expect("a JIT");
         jit.add_source(
             "struct Tiny { char a; char b; };
              struct Odd { char a; char b; char c; };

@@ -786,6 +786,30 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M120 - 2026-11-25 - the fault that stopped being tested
+
+Review of the default change. **One finding, and it is about the review's own last commit**: making `2` the command line's
+default and leaving the *library* at `0` put the JIT fault in no test at all.
+
+The fault was found *because* `Options::default()` was flipped: `aggregates_cross_a_call_on_the_abi` built its JIT from the
+default, so the flip ran it at level 2 and it died. Reverting the default took that coverage away - the same test now passes
+at level 0, and **nothing runs the level-2 bridge**. A bug that is written down in `PLAN.md` and in a comment on
+`impl Default for Options`, but in no test, is a bug one refactor away from being rediscovered as a mystery.
+
+So the test is now two: `aggregates_cross_a_call_on_the_abi` takes the level as a parameter, and
+`aggregates_cross_a_call_on_the_abi_at_level_two` is `#[ignore]`d with the reason and the plan's item. Checked by running it:
+
+```
+cargo test -p xcc --lib aggregates_cross_a_call_on_the_abi_at_level_two -- --ignored
+... (exit code: 0xc0000005, STATUS_ACCESS_VIOLATION)
+```
+
+An ignored test is not a passing test, and the message says so in one line: it is the reproducer, and `cargo test --
+--ignored` is how the next session starts. The alternative - a `KNOWN_BUGS.md` entry - would have been a page nobody runs;
+this is a command that fails the way the bug fails.
+
+218 unit (one ignored), 57 parser, 61 exe, 15 real, 6 invalid, 1 crt, 36 CLI, 5 hostile, 6 x64; fmt and clippy clean.
+
 ### M119 - 2026-11-25 - the default that was two defaults, and the fault underneath
 
 `--opt-level 2` is now the default for `-c`: it lowers everything the front end accepts, and the four shapes Cranelift's path
