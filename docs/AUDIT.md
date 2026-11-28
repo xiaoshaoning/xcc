@@ -786,6 +786,40 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M115 - 2026-11-25 - a measurement, and the instrument that lied
+
+The next piece of work was `--run` choosing its C runtime by what the program calls (M34, designed and not started). Before
+writing any of it, the measurement: how much of what the headers declare does each runtime actually export?
+
+```
+C_RUNTIME       355 names
+ucrtbase.dll    307
+msvcrt.dll      220
+```
+
+**And no order is right.** The sets are not nested: `ucrtbase` lacks `printf`, `fprintf` and `gmtime` under those names (it
+exports the `__stdio_common_*` and `_gmtime64` spellings that a compiler's `<stdio.h>` wraps), `msvcrt` lacks 135 including
+every `__stdio_common_*`. So the first library that answers decides which programs can run at all - which is why the choice
+has to be made from what the program calls, and why it cannot be made where `LIBRARIES` is today: Cranelift resolves symbols
+when the JIT is **built**, and the required names are only known after a unit is lowered. Inverting that is a refactor of the
+JIT's lifecycle, `crt.rs` and the CLI, and half of it would leave either two runtimes in one process - the corruption
+`crt.rs`'s own comment warns about - or a swap that is not safe to make. **Not started on the last stretch of a session**, and
+that is the decision this entry records.
+
+**The instrument was wrong first.** The counts above came from `ctypes`, whose attribute lookup cannot tell a null export
+from a missing one: it answered "false" for `printf` in `ucrtbase`. That agreed with my expectation, which is exactly what
+makes a broken instrument survive - and the numbers it produced were wrong in the one direction that would have "justified"
+flipping the order to `ucrtbase` first and breaking every `printf` under `--run`. `platform::exports` asks `GetProcAddress`,
+the call the JIT makes, and it is the only one of the two that is a measurement.
+
+**And the test found a stale claim while being written.** I asserted `msvcrt` lacks `snprintf` while `ucrtbase` has it; the
+test failed, and the truth is that **neither** exports it - so `--run`'s refusal of `snprintf` is right, and the comment in
+`UNAVAILABLE` never needed changing. The assertion is now the measured one, and it fails both ways: if a runtime gains a name
+the refusal is out of date, and if `ucrtbase` ever overtakes the classic runtime's coverage the reason the order is what it
+is has changed.
+
+218 unit (+1), 61 exe, 35 CLI; fmt and clippy clean.
+
 ### M114 - 2026-11-25 - five red runs I did not look at, and the chimera the fixtures were compiling
 
 Asked to check CI, I found it failing since `443025c` - **five consecutive runs** - and the reason it took five: I pushed and

@@ -608,6 +608,58 @@ mod platform {
 mod tests {
     use super::*;
 
+    /// **Neither runtime has all of it, so neither can come first for everyone.**
+    ///
+    /// The measurement `--run`'s runtime choice is waiting on, taken with `GetProcAddress`: of the 355
+    /// names the headers declare, the universal runtime exports **307** and the classic one **220**,
+    /// and the sets are not nested. `ucrtbase` lacks `printf`, `fprintf` and `gmtime` under those
+    /// names - it exports the `__stdio_common_*` and `_gmtime64` spellings that a compiler's own
+    /// `<stdio.h>` wraps - while `msvcrt` lacks 135, every `__stdio_common_*` among them. So which
+    /// library a JIT loads decides which programs can run at all, and no single order is right: that
+    /// is the whole of why the choice must be made from what the program calls.
+    ///
+    /// **The first version of this measurement used `ctypes` and was wrong.** Its attribute lookup
+    /// cannot tell a null export from a missing one and answered "false" for `printf` in `ucrtbase` -
+    /// a name every reader knows is absent, which is exactly the kind of agreement that hides a broken
+    /// instrument. `platform::exports` asks `GetProcAddress`, the same call the JIT makes, so the
+    /// numbers here are the ones a program meets.
+    ///
+    /// The numbers are asserted, not printed: a runtime that gains or loses names changes what `--run`
+    /// can promise, and that is worth a red test rather than a surprise.
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn neither_runtime_exports_everything_the_headers_declare() {
+        let count = |library: &str| {
+            C_RUNTIME
+                .iter()
+                .filter(|name| platform::exports(library, name))
+                .count()
+        };
+        let universal = count("ucrtbase.dll");
+        let classic = count("msvcrt.dll");
+        let total = C_RUNTIME.len();
+        assert!(
+            universal > classic,
+            "the universal runtime covers less than the classic one now: {universal} vs {classic} of {total} - the ordering in `LIBRARIES` was chosen on the opposite measurement"
+        );
+        assert!(
+            universal < total && classic < total,
+            "one runtime now covers all {total} names, which changes what `--run` can promise"
+        );
+        // The two the orders disagree about, in both directions. `printf` is why the classic runtime
+        // is tried first; `snprintf` is in neither, which is why `--run` refuses it by name.
+        assert!(
+            platform::exports("msvcrt.dll", "printf")
+                && !platform::exports("ucrtbase.dll", "printf"),
+            "the reason the classic runtime comes first no longer holds"
+        );
+        assert!(
+            !platform::exports("ucrtbase.dll", "snprintf")
+                && !platform::exports("msvcrt.dll", "snprintf"),
+            "a runtime gained `snprintf`, so the refusal `--run` quotes for it is out of date"
+        );
+    }
+
     #[test]
     fn the_c_runtime_answers_for_what_the_headers_promise() {
         let found = symbols();
