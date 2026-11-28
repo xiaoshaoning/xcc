@@ -1274,9 +1274,11 @@ Follow-ups, in the order they should be decided:
       `aggregates_cross_a_call_on_the_abi_at_level_two` is an ordinary test instead of an `#[ignore]`d reproducer.
 - [ ] **Say what level 0 is, where a user reads it**: `--help` and `README` - "the fast path, with four named gaps, each
       refused by name with the level that lowers it" - so nobody has to discover the list from an error.
-- [ ] **A test that pins the four by name.** Today they are pinned only by the x64 ratchet's *count*, which says a program
-      became refusable but not which shape did. One test listing the four messages' first clause would make a silent
-      widening impossible - and would have to change, deliberately, when one closes.
+- [x] **A test that pins the four by name.** `the_four_shapes_cranelift_refuses_are_named` in `tests/parse.rs` compiles one
+      program per gap at level 0 and asserts the *first clause* of each message - the part that identifies the gap, not the
+      sentence, so a rewrite that improves the reason does not fail it and a rewrite that changes the identity does. Checked
+      by mutation: renaming the segment message fails it. It also asserts that two of the four compile at the default level,
+      so "the gap is only Cranelift's" is a fact the test holds rather than one the comment claims.
 
 ## Layout
 

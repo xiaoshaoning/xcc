@@ -37,20 +37,27 @@ UTF-8 bytes). Wide characters work end to end: `L'a'` is a `wchar_t`, `L"ab"` an
 
 Stated here rather than discovered later.
 
-- **Variadic calls and definitions are `--opt-level=2` only.** `printf("%f", 1.5)`, `va_list`,
-  `va_start`, `va_arg` and defining a variadic function all work there; levels 0 and 1 are
-  Cranelift's, which has no home area to walk and writes a floating-point argument in one register
-  file instead of two, so they refuse the construct with a span rather than print zeros
-  ([ADR-006](docs/ADR-006-varargs.md)). A file-scope initialiser that holds an address -
-  `char *p = "hello"` - is the same shape of asymmetry.
+- **`--opt-level=2` is the default**, because it lowers everything the front end accepts and levels
+  0 and 1 are **Cranelift**, which refuses four shapes by name: a `va_arg` (no home area to walk),
+  a run-time stack allocation (`alloca`, a VLA - its frame is fixed in the prologue), a `gs:`/`fs:`
+  read (the x86-64 instruction definitions have no segment field), and a `double` in a variadic call
+  (Win64 wants it in two registers; Cranelift's model is one argument, one register). Each refusal
+  says which level lowers it, and `PLAN.md` M10.5 records the reading of the crate behind each. The
+  completeness costs nothing measurable: 108-110 ms at level 2 against 110-127 at level 0 on a
+  649-line corpus file - the code is larger (22 411 bytes against 11 061) because this back end has
+  no optimiser yet, and that is the next thing to work on rather than a reason for a gap in the
+  default. `--explain` is the one mode that means level 0 unless asked otherwise: its listing is
+  Cranelift's.
 - **Three things are refused on purpose, and no compiler accepts them.** A file-scope initialiser
   that is not constant (`int h = g + 2;` at file scope - a job for a startup prologue this compiler
   does not generate), `word` as a 32-bit type (another compiler's extension), and `<mex.h>` (MATLAB).
   Everything else the corpus refuses is not C: assigning to an array or an rvalue, `&` of an rvalue,
   a wrong argument count, `<<` on a `double`.
-- **A file-scope initialiser may not be an address expression.** `char *p = "hello"` and
-  `char *names[] = {"a", "b"}` work (a relocation in the data section); `int *p = &x;` does not,
-  because the parser has no symbolic constant to carry it ([ADR-004](docs/ADR-004-data.md)).
+- **A file-scope initialiser may hold an address**, at either level: `char *p = "hello"`,
+  `char *names[] = {"a", "b"}`, `int *p = &x;`, `void *table[] = { f }` - a relocation in the data
+  section, written by this back end and by Cranelift's (`write_data_addr` / `write_function_addr`).
+  What is still refused is a file-scope initialiser that is *not* constant (`int h = g + 2;`), which
+  is a job for a startup prologue this compiler does not generate ([ADR-004](docs/ADR-004-data.md)).
 - **A link goes through this compiler's own back end, so it is `--opt-level=2`.** Levels 0 and 1 are
   Cranelift's, which keeps its sections to itself and cannot hand an image to a linker; a link at
   another level says so and suggests `-c` rather than quietly compiling at the level nobody asked for.

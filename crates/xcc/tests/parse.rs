@@ -524,6 +524,74 @@ fn an_attribute_that_changes_a_type_is_still_refused() {
 /// pointer typedefs and how it found this: `typedef struct _X const *PCX;` was refused with
 /// "expected `;` after a declaration", because the `struct` arm of the specifier loop returned
 /// instead of carrying on to the qualifier. `enum` had always carried on.
+/// **The four shapes the Cranelift path refuses, named one by one.**
+///
+/// Level 0 and 1 are Cranelift, and these are the four things it cannot express - each a fact about
+/// the crate (see `PLAN.md` M10.5), each refused by name with the level that lowers it. Until this
+/// test the only guard was the x64 gate's *count* of programs compiled only by this back end, which
+/// says a program became refusable but not which shape did.
+///
+/// The assertions are the *first clause* of each message, because that is what identifies the gap;
+/// the rest of the sentence is the reason and the remedy, and a test that pinned the whole sentence
+/// would fail for a rewrite that made it better.
+#[test]
+fn the_four_shapes_cranelift_refuses_are_named() {
+    let at_level_zero = |source: &str| {
+        let options = Options {
+            opt_level: 0,
+            ..Options::default()
+        };
+        check_with(options, source).join(" ")
+    };
+
+    // No headers: this harness preprocesses with no include directory at all, so the two constructs
+    // are spelled with the builtins the header would have defined.
+    let va_arg = at_level_zero(
+        "typedef char *va_list;
+         int first(int n, ...) {
+             va_list ap;
+             __builtin_va_start(ap, n);
+             return __builtin_va_arg(ap, int);
+         }",
+    );
+    assert!(
+        va_arg.contains("`va_arg` in the Cranelift back end"),
+        "{va_arg}"
+    );
+
+    let dynamic = at_level_zero("int f(int n) { char a[n]; return a[0]; }");
+    assert!(
+        dynamic.contains("variable-length array or an `alloca` in the Cranelift back end"),
+        "{dynamic}"
+    );
+
+    let segment = at_level_zero("unsigned long long f(void) { return __readgsqword(0x30); }");
+    assert!(
+        segment.contains("segment-relative read in the Cranelift back end"),
+        "{segment}"
+    );
+
+    let variadic_float = at_level_zero(
+        "int printf(const char *format, ...);
+         int f(void) { return printf(\"%f\", 1.5); }",
+    );
+    assert!(
+        variadic_float.contains("floating-point argument to a variadic function"),
+        "{variadic_float}"
+    );
+
+    // And every one of them compiles at the level the command line now defaults to.
+    for source in [
+        "int f(int n) { char a[n]; return a[0]; }",
+        "unsigned long long f(void) { return __readgsqword(0x30); }",
+    ] {
+        assert!(
+            parses(source),
+            "level 2 lowers what level 0 refuses: {source}"
+        );
+    }
+}
+
 #[test]
 fn a_qualifier_may_follow_a_struct_tag() {
     let source = "struct T { int x; };

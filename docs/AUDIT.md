@@ -786,6 +786,40 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M123 - 2026-11-25 - the four gaps get names, and the README's stale asymmetry
+
+The last two items of M10.5's checklist.
+
+**A test that pins the four by name.** Until now the only guard was the x64 gate's *count* of programs compiled only by this
+back end - which says a program became refusable, not which shape did, so a fifth gap could appear and the count would tell
+nobody. `the_four_shapes_cranelift_refuses_are_named` compiles one program per gap at level 0 and asserts the **first clause**
+of each message: the part that identifies the gap. Two deliberate choices in that:
+
+- it asserts the clause and not the sentence, so a rewrite that improves the *reason* passes and a rewrite that changes the
+  *identity* fails - checked by mutation, renaming the segment message;
+- it also asserts that two of the four compile at the default level, so "this gap is only Cranelift's" is something the test
+  holds, rather than something a comment says.
+
+Writing it cost one discovery: `tests/parse.rs` preprocesses with **no include directory**, so `#include <stdarg.h>` is not
+available there. The constructs are spelled with a `typedef char *va_list;` and the `__builtin_va_start` / `__builtin_va_arg`
+the header would have defined - which is also a reminder of who owns what: the header is a spelling, the compiler is the
+mechanism.
+
+**And the README carried two claims that had stopped being true**, both about the same thing:
+
+> … A file-scope initialiser that holds an address - `char *p = "hello"` - is the same shape of asymmetry.
+
+> **A file-scope initialiser may not be an address expression.** … `int *p = &x;` does not, because the parser has no
+> symbolic constant to carry it.
+
+The second is measurably false - `int *p = &x;` compiles at level 0, at level 2, and links and runs - and the first was true
+until `e94be6d` closed it. They are now one bullet that says what works (`char *p`, `int *p = &x`, `void *table[] = {f}`)
+and what does not (an initialiser that is not constant), which is the distinction a reader can act on. The default bullet is
+new: **level 2 is the default, here are the four shapes level 0 refuses, and here is the measurement that says the
+completeness is free.**
+
+219 unit, **58 parser** (+1), 61 exe, 36 CLI; fmt and clippy clean.
+
 ### M122 - 2026-11-25 - the reservation that counted names and needed call sites
 
 Review of the thunk fix. One finding, and it is the fix's own reserve.
