@@ -426,6 +426,12 @@ fn lower_all<M: Module>(
     for func in &module.funcs {
         lowerer.declare(func)?;
     }
+    // **And the functions this module calls but does not define**, before any object is laid out: a
+    // data initialiser can hold one's address (`void *t[] = {printf};`), and a name declared as data
+    // cannot afterwards be a function - `cranelift-module` answers "Incompatible declaration of
+    // identifier". "Called" is the one rule that needs no guess: a name this module calls is a
+    // function, wherever it is defined.
+    lowerer.declare_called(module)?;
     for global in &module.globals {
         lowerer.declare_data(global)?;
     }
@@ -613,6 +619,51 @@ impl<M: Module> Lowerer<'_, M> {
         }
         self.object.define_data(id, &description)?;
         self.data.insert(global.name.clone(), id);
+        Ok(())
+    }
+
+    /// Declare every function this module calls that this unit does not define.
+    ///
+    /// The signature comes from the *callee's type* - the pointer the call goes through - which is
+    /// the same source `GlobalAddress`'s own lowering reads it from, so the two cannot disagree about
+    /// what an external function's parameters are.
+    fn declare_called(&mut self, module: &CirModule) -> Result<(), LoweringError> {
+        for func in &module.funcs {
+            let mut named: HashMap<cir::Value, &str> = HashMap::new();
+            for block in &func.blocks {
+                for instruction in &block.insts {
+                    if let Inst::GlobalAddress { result, name, .. } = instruction {
+                        named.insert(*result, name.as_str());
+                    }
+                }
+            }
+            for block in &func.blocks {
+                for instruction in &block.insts {
+                    let Inst::Call { callee, .. } = instruction else {
+                        continue;
+                    };
+                    let Some(name) = named.get(callee).copied() else {
+                        continue; // called through a value that is not an address this unit minted
+                    };
+                    if self.functions.contains_key(name) {
+                        continue;
+                    }
+                    let pointer = func.value(*callee).ty;
+                    let target = self.types.pointee(pointer);
+                    let crate::types::Type::Function { result, params, .. } =
+                        self.types.kind(target)
+                    else {
+                        continue; // not a function type: the call will say so in its own words
+                    };
+                    let (params, returns) = (params.clone(), *result);
+                    let signature = self.signature_of(&params, returns)?;
+                    let id = self
+                        .object
+                        .declare_function(name, Linkage::Import, &signature)?;
+                    self.functions.insert(name.to_owned(), id);
+                }
+            }
+        }
         Ok(())
     }
 

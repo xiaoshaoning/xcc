@@ -786,6 +786,36 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M118 - 2026-11-25 - the test that could not fail, and the extern function behind it
+
+Review of the level-0 commit. One bug of mine, and a test of mine that **could not fail**.
+
+**The bug.** A name this unit only *calls* - `printf` - was declared as **data** by a data initialiser that held its
+address, and the call that followed wanted a *function*:
+
+```
+void *table[1] = {(void *)printf};
+int main(void) { printf("%s
+", "x"); return 0; }
+cranelift module: Incompatible declaration of identifier: printf
+```
+
+The fix I had just written covered functions **defined in this unit**, because they are declared before any object. An
+`extern` function is not. The rule that covers both is the one the module can answer without a guess: **a name this module
+calls is a function**, so those are declared before any object is laid out (`declare_called`), with the signature read from
+the callee's own pointer type - the same source `GlobalAddress`'s lowering reads it from, so the two cannot disagree.
+
+**And the test could not fail.** I added the `printf` case to the CLI test and it passed - so I mutated the fix out, and it
+**still** passed. The reason is in the program: it called `printf` only *through the table*, and an indirect call declares no
+function, so the clash never happened. My own manual probe had had a direct call, which is why it failed and the test did not.
+The test now makes both calls, and the mutation fails with exactly the diagnostic above. **A test that passes against the
+mutated fix is a test of something else** - and the thing it was testing here was nothing at all.
+
+The lesson is the one this project keeps relearning: the probe that finds a bug and the test that pins it must be the *same
+program*, or the difference between them is where the bug comes back.
+
+218 unit, 57 parser, 61 exe, 15 real, 6 invalid, 1 crt, 36 CLI, 5 hostile, 6 x64; fmt and clippy clean.
+
 ### M117 - 2026-11-25 - one of the five, and the four that are Cranelift's
 
 Asked to close the five gaps in the level-0 (Cranelift) path. **One was ours and is closed; four are facts about Cranelift

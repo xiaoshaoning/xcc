@@ -333,6 +333,31 @@ int main(void) {
     let output = run(xcc().args(["--run", "--opt-level", "0"]).arg(&source));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stdout(&output).trim_end(), "hello 20 1");
+
+    // **And a function this unit does not define.** Its address in a data initialiser declared the
+    // name as *data*, and the call that followed wanted a *function*: `cranelift-module` answered
+    // "Incompatible declaration of identifier: printf". The rule that fixes it is that a name this
+    // module calls is a function, declared before any object is laid out.
+    let external = temp.write(
+        "e.c",
+        r#"#include <stdio.h>
+void *table[1] = {(void *)printf};
+int main(void) {
+    int (*called)(const char *, ...) = (int (*)(const char *, ...))table[0];
+    called("through the table");
+    /* And **called directly** as well: the address in the initialiser is not enough to reproduce
+       the clash - a call through the table is an indirect call, which declares no function. */
+    printf("%s", ", and directly\n");
+    return 0;
+}
+"#,
+    );
+    let output = run(xcc().args(["--run", "--opt-level", "0"]).arg(&external));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output).trim_end(),
+        "through the table, and directly"
+    );
 }
 
 /// **A program that includes the real `windows.h` links and runs.**
