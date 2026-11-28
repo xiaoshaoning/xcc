@@ -304,6 +304,37 @@ fn without_c_it_links_an_exe_that_runs() {
 /// The second half is the failing direction, and it is the half that matters: a name the program
 /// *can* reach must still be an error. `kept` is a static function's address in a table, which
 /// outlives every call.
+/// **Level 0 writes the addresses a file-scope initialiser holds**, in both kinds.
+///
+/// `char *p = "hello"` is a data relocation to a string literal and `void *table[] = { f }` is one
+/// to a function: two different writers in `cranelift-module`, and the level-0 path used to refuse
+/// the whole shape - "an initialiser that holds an address of another object" - which cost two
+/// corpus programs. The second kind is why the lowering declares functions **before** objects: a
+/// data initialiser needs a `FuncId` before it is defined, and a name it has not seen becomes a data
+/// symbol, after which declaring the same name as a function is "incompatible declaration".
+#[test]
+fn level_zero_writes_the_addresses_a_global_initialiser_holds() {
+    let temp = Temp::new("glob-address");
+    let source = temp.write(
+        "t.c",
+        r#"#include <stdio.h>
+static int one(void) { return 1; }
+char *greeting = "hello";
+int values[3] = {10, 20, 30};
+int *second = &values[1];
+void *table[2] = { (void *)one, 0 };
+int main(void) {
+    int (*called)(void) = (int (*)(void))table[0];
+    printf("%s %d %d\n", greeting, *second, called());
+    return 0;
+}
+"#,
+    );
+    let output = run(xcc().args(["--run", "--opt-level", "0"]).arg(&source));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim_end(), "hello 20 1");
+}
+
 /// **A program that includes the real `windows.h` links and runs.**
 ///
 /// The whole arc, end to end and with no `-I` at all: the platform search finds the Kits, the front

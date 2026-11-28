@@ -417,12 +417,17 @@ fn lower_all<M: Module>(
     lowerer: &mut Lowerer<'_, M>,
     module: &CirModule,
 ) -> Result<(), LoweringError> {
-    // Objects first, so a body can take the address of one declared later.
-    for global in &module.globals {
-        lowerer.declare_data(global)?;
-    }
+    // **Functions first, then objects** - and the reason is in both directions. A body is lowered
+    // last, so it finds either kind declared; a *data* initialiser may hold a function's address
+    // (`void *table[] = { f };`), which needs the function's `FuncId` before the object is defined.
+    // The reverse - an initialiser holding the address of a data object declared later - is answered
+    // where it happens, by declaring the object on demand (`address_in_data`), because that needs no
+    // signature and a function does.
     for func in &module.funcs {
         lowerer.declare(func)?;
+    }
+    for global in &module.globals {
+        lowerer.declare_data(global)?;
     }
     for func in &module.funcs {
         lowerer.lower(func)?;
@@ -582,17 +587,6 @@ impl<M: Module> Lowerer<'_, M> {
         } else {
             Linkage::Local
         };
-        // An initialiser that holds an address needs a relocation in the data section. Our own back
-        // end writes one; this one cannot name the symbol the way `cranelift-object` wants it, so it
-        // refuses instead of writing eight zero bytes and calling that a pointer (ADR-004).
-        if !global.relocations.is_empty() {
-            return Err(LoweringError::not_lowered(
-                "an initialiser that holds an address of another object - `char *p = \"hello\"` at \
-                 file scope. Level 2 writes the relocation"
-                    .into(),
-                global.span,
-            ));
-        }
         let id = self
             .object
             .declare_data(&global.name, linkage, true, false)?;
@@ -605,8 +599,56 @@ impl<M: Module> Lowerer<'_, M> {
             None => description.define_zeroinit(size as usize),
         }
         description.align = Some(self.types.align_of(global.ty).unwrap_or(1).max(1));
+        // **The addresses in the bytes** (ADR-004): each is a relocation, and `cranelift-module` has
+        // the two writers for it - one for a function's address, one for a data object's. The
+        // earlier version of this function refused the whole shape, which was wrong in the way a
+        // refusal is wrong when the limit is ours and not the crate's.
+        for relocation in &global.relocations {
+            self.address_in_data(
+                &relocation.symbol,
+                &mut description,
+                relocation.offset,
+                relocation.addend,
+            )?;
+        }
         self.object.define_data(id, &description)?;
         self.data.insert(global.name.clone(), id);
+        Ok(())
+    }
+
+    /// Write the *address* of `symbol` into `into` at `offset`, as a relocation the object format
+    /// resolves at link time - `S + addend`, which is what a COFF relocation is.
+    ///
+    /// Three cases, and they are the three kinds of name a C initialiser can hold: a function this
+    /// unit defines or calls, a data object this unit has already laid out (a string literal below,
+    /// a table above), and a name that belongs to another unit. The last two are one thing to the
+    /// object format - a data symbol - so a name nothing has declared yet is *declared here*: the
+    /// later call finds the same id, and if nothing defines it the object says "undefined", which is
+    /// the linker's question and not this function's.
+    fn address_in_data(
+        &mut self,
+        symbol: &str,
+        into: &mut DataDescription,
+        offset: u32,
+        addend: i64,
+    ) -> Result<(), LoweringError> {
+        if let Some(id) = self.functions.get(symbol).copied() {
+            let reference = self.object.declare_func_in_data(id, into);
+            into.write_function_addr(offset, reference);
+            return Ok(());
+        }
+        let id = match self.data.get(symbol).copied() {
+            Some(id) => id,
+            None => {
+                let id = self
+                    .object
+                    .declare_data(symbol, Linkage::Export, true, false)?;
+                self.data.insert(symbol.to_owned(), id);
+                id
+            }
+        };
+        let value = self.object.declare_data_in_data(id, into);
+        into.write_data_addr(offset, value, addend);
         Ok(())
     }
 
@@ -734,9 +776,7 @@ impl<M: Module> Lowerer<'_, M> {
             // The two operations that only a back end with a home area can lower (ADR-006).
             Inst::VaStart { span, .. } | Inst::VaArg { span, .. } => {
                 return Err(LoweringError::not_lowered(
-                    "`va_arg` in the Cranelift back end: its arguments are in registers it chose, and \
-                     there is no home area to walk. Level 2 lowers it"
-                        .into(),
+                    "`va_arg` in the Cranelift back end: Cranelift has no variadic signature - `ArgumentPurpose` is Normal, StructArgument, StructReturn, VMContext and StackArgument, and none of them is the home area a `va_list` walks - so the registers a variadic callee must spill are never spilled. Level 2 spills them".into(),
                     *span,
                 ))
             }
@@ -744,23 +784,20 @@ impl<M: Module> Lowerer<'_, M> {
             // its frame is fixed at the prologue (ADR-008).
             Inst::StackMark { span, .. } | Inst::StackRestore { span, .. } => {
                 return Err(LoweringError::not_lowered(
-                    "a block-scoped stack allocation in the Cranelift back end: its frame is fixed at the prologue. Level 2 lowers it"
-                        .into(),
+                    "a block-scoped stack allocation in the Cranelift back end: Cranelift's frame is fixed in the prologue, and its IR's `ExplicitDynamicSlot` is an entity no backend lowers (it is referenced nowhere outside `ir`). Level 2 lowers it".into(),
                     *span,
                 ))
             }
             Inst::StackAlloc { span, .. } => {
                 return Err(LoweringError::not_lowered(
-                    "a variable-length array or an `alloca` in the Cranelift back end: its frame is fixed at the prologue. Level 2 lowers it"
-                        .into(),
+                    "a variable-length array or an `alloca` in the Cranelift back end: Cranelift's frame is fixed in the prologue, and its IR's `ExplicitDynamicSlot` is an entity no backend lowers (it is referenced nowhere outside `ir`). Level 2 lowers it".into(),
                     *span,
                 ))
             }
             // `gs:[0x30]` is a `mov` with a segment prefix, which Cranelift has no instruction for.
             Inst::SegmentRead { span, .. } => {
                 return Err(LoweringError::not_lowered(
-                    "a segment-relative read in the Cranelift back end: `gs:` and `fs:` are                      prefixes on a `mov` that Cranelift cannot write. Level 2 lowers it"
-                        .into(),
+                    "a segment-relative read in the Cranelift back end: `gs:` and `fs:` are prefixes on a `mov`, and Cranelift's x86-64 instruction definitions have no segment field at all. Level 2 lowers it".into(),
                     *span,
                 ))
             }
@@ -1021,10 +1058,7 @@ impl<M: Module> Lowerer<'_, M> {
                         .any(|arg| self.types.is_float(func.value(*arg).ty))
                     {
                         return Err(LoweringError::not_lowered(
-                            "a floating-point argument to a variadic function: Win64 passes it in a \
-                             vector register and in the general register of its position, and this \
-                             lowerer writes only the vector one. Level 2 passes both"
-                                .into(),
+                            "a floating-point argument to a variadic function: Win64 passes it in a vector register and in the general register of its position, and Cranelift cannot write both - one argument is one register there. Level 2 passes both".into(),
                             *span,
                         ));
                     }

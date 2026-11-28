@@ -35,7 +35,13 @@ const PROGRAMS_THAT_AGREED: usize = 443;
 /// How many corpus programs this back end compiles and Cranelift refuses, and which are therefore
 /// compared with `clang` instead. A ratchet like the one above, in the other direction: closing an
 /// ABI gap raises it, and losing one lowers it.
-const PROGRAMS_ONLY_THIS_BACK_END_COMPILES: usize = 5;
+///
+/// **Lowered from 5 to 4 deliberately**: the fifth was `pp_globinit.c`, a file-scope initialiser
+/// holding an address, which the level-0 path now writes as a relocation (`DataDescription`'s
+/// `write_data_addr` and `write_function_addr`) instead of refusing. The four that remain are the
+/// `double` in a variadic call, which needs Cranelift to write one value into two registers and its
+/// IR has no such argument.
+const PROGRAMS_ONLY_THIS_BACK_END_COMPILES: usize = 4;
 
 /// A linker for the object this back end writes: `clang` first, because it drives `lld-link` and
 /// the object is COFF.

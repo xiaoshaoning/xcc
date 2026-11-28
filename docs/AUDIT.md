@@ -786,6 +786,49 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M117 - 2026-11-25 - one of the five, and the four that are Cranelift's
+
+Asked to close the five gaps in the level-0 (Cranelift) path. **One was ours and is closed; four are facts about Cranelift
+0.117, checked in its source rather than remembered.**
+
+**Closed: a file-scope initialiser that holds an address.** The refusal said level 2 writes the relocation - true, and not
+the reason. `cranelift-module` has both writers: `DataDescription::write_data_addr(offset, global_value, addend)` and
+`write_function_addr(offset, func_ref)`, reached through `declare_data_in_data` / `declare_func_in_data`. Two corpora came
+back at once (`pp_globinit.c` among them) and the x64 gate's ratchet moved on its own: 5 programs "only this back end
+compiles" became 4, and the gate refused to pass until the number was lowered deliberately. Level 0: **441 -> 443 of 466.**
+
+**And two bugs of my own, found by that work.**
+
+- *The kind of the symbol.* A data initialiser holding a **function**'s address declared the name as *data*, because
+  functions had not been declared yet - and the later `declare_function` said `Incompatible declaration of identifier: f`.
+  The fix is an order and the comment now says why it is that order: functions first (a data initialiser may need a
+  `FuncId`), objects second, bodies last; the reverse direction - an initialiser naming an object declared later - is
+  answered where it happens, by declaring the object on demand, because that needs no signature.
+- *The message's whitespace.* The four rewritten refusals came out with the source's line breaks and indentations inside the
+  sentence, because a continued string literal in Rust strips the newline only when the continuation is a trailing `\`. The
+  `gs:` message had carried twenty spaces inside it for the same reason since it was written. All five are single-line
+  literals now: a message is one sentence, so it is one line of source.
+
+**The four that stay, each verified in `cranelift-codegen-0.117.2` rather than assumed:**
+
+| gap | the check |
+|---|---|
+| `va_arg` | `grep -rn variadic src/` has **no hits**: `ArgumentPurpose` is Normal, StructArgument, StructReturn, VMContext, SignatureId, StackArgument - and none is the home area a `va_list` walks, so a variadic callee never spills its registers |
+| VLA / `alloca` / block-scoped stack | `ExplicitDynamicSlot` and `DynamicStackSlotData` exist in `ir`, and **no backend lowers them**: the name appears nowhere outside `ir/`, and `x64` has no `dynamic` in `abi.rs` or its ISLE |
+| `gs:` / `fs:` read | the x86-64 backend has no `segment` anywhere - the instruction set's `Mov` has no segment field for Cranelift to set |
+| `double` in a variadic call | Win64 wants one argument in two registers; Cranelift's model is one argument, one register, and there is no `ArgumentPurpose` for the duplicate |
+
+Each message now states the verified fact instead of a guess, and each still ends with "Level 2 ..." because that is the
+remedy a reader can act on.
+
+**And a test that had to change.** `a_variable_needs_a_complete_type` pinned `char *p = "abc";` as an **invalid** program,
+because one back end could not lower it. It is legal C; the case moved to a comment naming the CLI test that runs it at
+level 0. A test that lists a legal program as invalid is the same error as one that depends on the machine - it pins an
+accident.
+
+218 unit, 57 parser, 61 exe, 15 real, 6 invalid, 1 crt, **36 CLI** (+1: the level-0 relocations), 5 hostile, 6 x64;
+differential 417 ran / 0 mismatched; fmt and clippy clean.
+
 ### M116 - 2026-11-25 - the sentence that claimed a measurement
 
 Review of the measurement commit. Two findings: a diagnostic that asserted a fact it never checked, and a test that pinned a

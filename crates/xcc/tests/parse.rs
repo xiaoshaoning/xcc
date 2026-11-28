@@ -1414,13 +1414,11 @@ fn a_variable_needs_a_complete_type() {
         "int f(void) { int x = \"abc\"; return x; }",
         "cannot initialise int with pointer to char",
     );
-    // A pointer to a string literal at file scope is an address, which level 2 writes as a
-    // relocation. Level 0 is what `check` compiles with, and it refuses rather than leaving the
-    // pointer null - which is what it silently was before either existed.
-    refuses(
-        "char *p = \"abc\"; int f(void) { return 0; }",
-        "an initialiser that holds an address",
-    );
+    // **Both lowerings write it now**, so this is no longer a refusal to pin: a file-scope pointer
+    // to a string literal is an address, and `tests/cli.rs`'s
+    // `level_zero_writes_the_addresses_a_global_initialiser_holds` runs such a program at level 0.
+    // The case used to be here as an *invalid* program, which was the wrong list: it is legal C that
+    // one back end could not lower.
     // The front end says nothing about it at either level: it wrote the bytes and the relocation,
     // and which lowerings can honour them is their own business.
     parses("char *p = \"abc\"; char *t[] = {\"a\", \"b\"};");
