@@ -1217,6 +1217,56 @@ ambition. Nothing here starts before M6 is solid, and nothing here may change th
 
 Once `back-x64` is real, Cranelift becomes what it is best at: the fast path and the JIT.
 
+## M10.5 - the level-0 path: what it does not lower, and why  (S per gap)
+
+Levels `0` and `1` are Cranelift; level `2` is this compiler's own back end. **Measured over the 466 corpus programs**:
+443 compile at level 0, 447 at level 2, and the difference is **four programs, one shape** (`dmath`, `dmore`,
+`dreg_denseprint`, `dsmoke` - a `double` passed to a variadic function). The x64 gate's ratchet is what keeps this honest:
+`PROGRAMS_ONLY_THIS_BACK_END_COMPILES` in `tests/x64.rs` is **4**, and the gate fails if the number moves without a
+deliberate edit.
+
+The list is a checklist so it cannot rot. Each item names the gap, the *reading of `cranelift-codegen-0.117.2`* that settles
+it, and what closing it would take - because a refusal is only worth its reason.
+
+- [x] **A file-scope initialiser that holds an address** (`char *p = "hello"`, `void *table[] = {f}`). Closed in `e94be6d`.
+      `cranelift-module` has both writers - `DataDescription::write_data_addr(offset, global_value, addend)` and
+      `write_function_addr(offset, func_ref)`, reached through `declare_data_in_data` / `declare_func_in_data` - so the
+      refusal was ours and not the crate's. It cost two corpus programs. Two orders matter and are now stated in the code:
+      functions are declared **before** objects (a data initialiser may need a `FuncId`, and declaring that name as data
+      first makes the later `declare_function` an "incompatible declaration"), and an initialiser naming an object declared
+      *later* is answered by declaring that object on demand, which needs no signature.
+- [ ] **`va_arg`.** `grep -rn variadic cranelift-codegen-0.117.2/src` has **no hits**: `ArgumentPurpose` is Normal,
+      StructArgument, StructReturn, VMContext, SignatureId, StackArgument, and none of them is the home area a `va_list`
+      walks. A variadic callee never spills its incoming registers, so a `va_arg` in Cranelift-lowered code would read
+      another function's arguments. **Closing it needs** either a Cranelift argument purpose for the home area (not in
+      0.117) or an ABI shim: a variadic function lowered at level 0 that copies its own registers to the home area as its
+      first act - possible with `x86_shl`-level tricks that Cranelift does not expose, so realistically: not closable
+      without patching the crate.
+- [ ] **A variable-length array, `alloca`, or any block-scoped stack allocation.** Cranelift's frame is fixed in the
+      prologue. The IR *has* `ExplicitDynamicSlot` / `DynamicStackSlotData`, and **no backend lowers them**: the name appears
+      nowhere outside `ir/`, and the x64 backend has no `dynamic` in `abi.rs` or in its ISLE. **Closing it needs** a dynamic
+      frame in the x64 backend, which is a second implementation of what `Op::StackAlloc` already does in ours.
+- [ ] **A segment-relative read** (`__readgsqword`, the TEB). The x86-64 backend has no `segment` anywhere - the
+      instruction set's `Mov` has no segment field for Cranelift to set - so `gs:` cannot be written. **Closing it needs**
+      either a Cranelift instruction variant (crate change) or the read expressed as a call to a helper the *linked* program
+      provides (which changes what a `-c` object requires).
+- [ ] **A `double` in a variadic call.** Win64 wants the value in a vector register **and** in the general register of its
+      position; Cranelift's model is one argument, one register, and it has no purpose for the duplicate. This is the four
+      corpus programs still on the list. **Closing it needs** the same crate-level argument purpose as `va_arg` - the two
+      are one problem seen from the caller's side and the callee's.
+
+Follow-ups, in the order they should be decided:
+
+- [ ] **Make level 2 the default for `-c`.** The default is currently `0`, so the *default* compiler is the one with four
+      gaps and a message telling the reader to ask for another level. One line, and the refusal messages already point there.
+      Needs a decision on compile time: the measuring stick has `0` at 55 ms and `1` at 180 ms for the six-file corpus; a
+      level-2 default has not been timed against those.
+- [ ] **Say what level 0 is, where a user reads it**: `--help` and `README` - "the fast path, with four named gaps, each
+      refused by name with the level that lowers it" - so nobody has to discover the list from an error.
+- [ ] **A test that pins the four by name.** Today they are pinned only by the x64 ratchet's *count*, which says a program
+      became refusable but not which shape did. One test listing the four messages' first clause would make a silent
+      widening impossible - and would have to change, deliberately, when one closes.
+
 ## Layout
 
 ```
