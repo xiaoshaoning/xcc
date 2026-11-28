@@ -626,6 +626,43 @@ fn sqlite_runs_a_query_through_its_windows_layer() {
     assert_eq!(out.replace('\r', ""), "6 one,two,three 3.51.3\n0 -1\n");
 }
 
+/// **`win32`: the SDK's surface used, not included.** Opens a file, writes it, reads it back, asks how
+/// long it is, and asks why a missing one is missing - all through `CreateFileA`/`WriteFile`/
+/// `ReadFile`/`GetFileSizeEx`/`GetLastError`, with `WriteFile` on the standard handle instead of
+/// `printf`, so what is measured is the import path and not the C library over it.
+///
+/// The expected bytes are a `clang` build's of the same source, recorded on this machine: the
+/// numbers are the *platform's* answers (`GetLastError` = 2, `ERROR_FILE_NOT_FOUND`), and the file is
+/// opened binary, so no newline translation can differ between the two builds. It is also the first
+/// fixture that needs the SDK, and it skips with a line where there is none.
+#[test]
+#[cfg(target_os = "windows")]
+fn win32_opens_writes_reads_and_reports_a_missing_file() {
+    let Some(directories) = windows_sdk() else {
+        return;
+    };
+    let run = run_fixture_with(
+        "win32",
+        "win32",
+        &["driver.c"],
+        &[],
+        xcc::CStandard::default(),
+        &directories,
+        &[],
+    );
+    let out = String::from_utf8_lossy(&run.stdout).into_owned();
+    assert_eq!(run.status.code(), Some(0), "{out}");
+    assert_eq!(
+        out.replace('\r', ""),
+        "written 12
+size 12
+data hello, win32
+missing 2
+done
+"
+    );
+}
+
 /// **The SDK's own `windows.h` compiles**, which is what the platform search was for.
 ///
 /// Every other SDK test asks whether some *program* can use a header. This one asks the question in

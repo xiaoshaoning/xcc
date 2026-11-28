@@ -786,6 +786,44 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M113 - 2026-11-25 - the twelfth fixture, and the first one that calls the platform
+
+`win32` is the first fixture that **uses** the SDK rather than including it, and the first one whose oracle was not needed to
+discover a bug - it agreed with `clang` on the first build, which is worth stating plainly: the header chain that took six
+gaps to compile does not, by itself, produce a wrong program.
+
+```
+written 12
+size 12
+data hello, win32
+missing 2
+done
+```
+
+Five imports from two DLLs - `CreateFileA`, `WriteFile`, `ReadFile`, `GetFileSizeEx`, `GetLastError` - and four things
+make that a measurement rather than a demonstration:
+
+- **`WriteFile` on the standard handle, not `printf`.** A second runtime in the same test would let a wrong `DWORD` hide
+  behind a `%lu`, and the thing under test is the import path.
+- **`CreateFileA` opens binary.** No newline translation can differ between the two builds, so a byte comparison is a byte
+  comparison. The earlier fixtures that read text had to strip ``; this one has nothing to strip.
+- **The numbers are the platform's**: `GetFileSizeEx` fills a `LARGE_INTEGER` (a union with `QuadPart`, used through a
+  pointer), and `GetLastError` after a `CreateFileA` that failed is 2 - `ERROR_FILE_NOT_FOUND`, a constant from the SDK's
+  own header, not a number this test wrote.
+- **Nothing is timed, no path depends on where it runs**, and the file it makes is removed before it returns.
+
+The oracle is a `clang` build of the same source, recorded above; the test asserts those bytes, and changing
+`sizeof payload - 1` to `sizeof payload` in the driver makes it print 13 and fail - which is the check that the oracle bites.
+
+**And two stale counts in the README**, in the same sentence: it said "all ten are vendored" and "six of the ten need no
+Windows SDK" while there were eleven, and now twelve. The same error as the support table's `const` row one milestone ago -
+a document that is confident and wrong - so both numbers are now the counted ones, and `fixed_point` (the `gcc` oracle) is
+named as the exception that exists.
+
+15 real (one more), 12 fixtures; 217 unit, 57 parser, 60 exe, 6 invalid, 1 crt, 35 CLI, 5 hostile, 6 x64; fmt and clippy
+clean. **No compiler code changed in this commit** - the fixture is a test, and the honest statement of a test-only change
+is that the other suites cannot have moved.
+
 ### M112 - 2026-11-25 - the rule that belonged one layer up
 
 Review of the link commit. Two findings: the test I wrote sampled four names where the property is about every name, and
