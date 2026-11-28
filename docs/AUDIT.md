@@ -786,6 +786,28 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M122 - 2026-11-25 - the reservation that counted names and needed call sites
+
+Review of the thunk fix. One finding, and it is the fix's own reserve.
+
+The thunk region was sized by **distinct external names in the code's relocations**. That is not what gets handed out: a
+thunk is allocated per *call site that does not fit*, so `printf` called from five places can need five. The reserve was
+therefore a lower bound, and the code said so by failing at load time with "the image reserved N and needed more" - an error
+that should not have been expressible, and one nobody would have met until a unit called the same far function twice.
+
+Two changes, and they are the ones that make the error *unreachable* rather than *reported*:
+
+- the reserve counts **every code relocation** - an upper bound, since no call site can need more than one thunk;
+- thunks are handed out **per target**, cached in a map, so two calls to the same far function are one hop and the region is
+  usually untouched.
+
+The `NotYet` branch went away with them. What replaced it is a `debug_assert!` whose message states why it cannot fire -
+"the reservation counted every call site, so it cannot be exceeded" - so a future change to the reserve is told what it has
+to keep true, in the place where breaking it would show.
+
+219 unit, 57 parser, 61 exe, 15 real, 6 invalid, 1 crt, 36 CLI, 5 hostile, 6 x64; differential 417 ran / 0 mismatched; fmt
+and clippy clean.
+
 ### M121 - 2026-11-25 - the displacement that was written and hoped
 
 The level-2 JIT fault, from the reproducer to the cause in four measurements:

@@ -184,26 +184,17 @@ pub(crate) fn load(
     // `ucrtbase`, so no single placement reaches both. The image therefore carries a thunk per
     // external name, exactly as the object writer's import table does, and a call that cannot reach
     // its target calls the thunk instead.
-    let thunked = {
-        let mut names_of_something_else: Vec<&str> = Vec::new();
-        for function in &functions {
-            for relocation in &function.relocations {
-                let known = functions
-                    .iter()
-                    .any(|inner| inner.name == relocation.symbol)
-                    || data
-                        .symbols
-                        .iter()
-                        .any(|object| object.name == relocation.symbol);
-                if !known && !names_of_something_else.contains(&relocation.symbol.as_str()) {
-                    names_of_something_else.push(relocation.symbol.as_str());
-                }
-            }
-        }
-        names_of_something_else.len()
-    };
+    // **One call site, one possible thunk** - not one *name*, one site: `printf` called from five
+    // places can need five thunks if none of them can reach it, and reserving per name would have
+    // made the reserve a lie that surfaces as "the image needed more" at load time. This is an upper
+    // bound rather than a prediction, and the thunks are handed out lazily, one per *target* and only
+    // for calls that do not fit, so the region is usually untouched.
+    let thunk_slots = functions
+        .iter()
+        .map(|function| function.relocations.len())
+        .sum::<usize>();
     let thunk_start = text.len();
-    let data_start = (text.len() + thunked * THUNK_SIZE).div_ceil(PAGE) * PAGE;
+    let data_start = (text.len() + thunk_slots * THUNK_SIZE).div_ceil(PAGE) * PAGE;
     let xdata_start = data_start + data.bytes.len();
     let pdata_start = (xdata_start + unwinder.xdata.len()).div_ceil(8) * 8;
     let size = (pdata_start + unwinder.entries.len() * 12).max(1);
@@ -277,6 +268,8 @@ pub(crate) fn load(
     };
 
     let mut thunks = 0usize;
+    let mut thunks_by_target: std::collections::HashMap<usize, usize> =
+        std::collections::HashMap::new();
     for function in &functions {
         for relocation in &function.relocations {
             let Some(target) = place_of(&relocation.symbol, &loaded) else {
@@ -300,25 +293,27 @@ pub(crate) fn load(
             let mut target = target;
             let next = place + 4;
             if !fits_in_rel32(target, next) {
-                if thunks == thunked {
-                    return Err(NotYet {
-                        message: format!(
-                            "a thunk for `{}`: the image reserved {thunked} and needed more",
-                            relocation.symbol
-                        ),
-                        span: module
-                            .funcs
-                            .first()
-                            .map_or_else(|| crate::diag::Span::at(0), |func| func.entry_span()),
-                    });
-                }
-                let thunk = base + thunk_start + thunks * THUNK_SIZE;
-                thunks += 1;
-                // SAFETY: the thunk is inside the allocation, in the region reserved for it, and
-                // `THUNK_SIZE` bytes wide.
-                unsafe {
-                    write_thunk((thunk) as *mut u8, target);
-                }
+                // One thunk per **target**, reused by every call that needs it: two calls to the
+                // same far function are one hop, not two.
+                let thunk = match thunks_by_target.get(&target).copied() {
+                    Some(thunk) => thunk,
+                    None => {
+                        let thunk = base + thunk_start + thunks * THUNK_SIZE;
+                        let slot = thunks;
+                        thunks += 1;
+                        debug_assert!(
+                            slot < thunk_slots,
+                            "the reservation counted every call site, so it cannot be exceeded"
+                        );
+                        // SAFETY: the thunk is inside the allocation, in the region reserved for it,
+                        // and `THUNK_SIZE` bytes wide.
+                        unsafe {
+                            write_thunk(thunk as *mut u8, target);
+                        }
+                        thunks_by_target.insert(target, thunk);
+                        thunk
+                    }
+                };
                 target = thunk;
             }
             let relative = (target as isize) - (next as isize);
