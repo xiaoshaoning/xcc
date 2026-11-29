@@ -100,6 +100,30 @@ fn run_fixture_with(
             )
         });
 
+    // **The census, made a gate.** A name nothing declares is taken to be a function returning
+    // `int` - in C99 that is a constraint violation and this compiler warns rather than stopping,
+    // because real code does it - and a 64-bit result truncated to 32 still looks like a number.
+    // That is how `xxhash` produced a different hash from clang's build with nothing to see, and how
+    // six Microsoft intrinsics were silently wrong until the `intrin` fixture asked what it had
+    // actually declared. So no fixture may compile with one: if a library starts using a name this
+    // compiler does not know, this line is where it is found, at the fixture that found it.
+    let undeclared: Vec<String> = image
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.message.contains("is not declared"))
+        .map(|diagnostic| {
+            format!(
+                "{}: {}",
+                diagnostic.file.clone().unwrap_or_else(|| String::from("?")),
+                diagnostic.message
+            )
+        })
+        .collect();
+    assert!(
+        undeclared.is_empty(),
+        "{library} compiles with names nothing declares, which are implicit `int`s: {undeclared:#?}"
+    );
+
     let dir = std::env::temp_dir().join(format!("xcc-real-{test}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a temporary directory");
     let exe = dir.join("fixture.exe");

@@ -219,6 +219,11 @@ pub(crate) const C_RUNTIME: &[&str] = &[
     "strtoul",
     "strtoull",
     "system",
+    // The wide pair `corecrt_wstdlib.h` puts beside `getenv`, and the reason they are here rather
+    // than only in `stdlib.h`: a declaration the runtime does not answer is a link error three
+    // hundred lines later. Found by the fixture census - `mimalloc` asked for `_wgetenv`.
+    "_wgetenv",
+    "_wputenv",
     // string.h
     "memchr",
     "memcmp",

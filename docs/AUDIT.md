@@ -786,6 +786,43 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M151 - 2026-11-28 - the census that found one, in a fixture that passes
+
+The `intrin` fixture established that six Microsoft intrinsics had been silently implicit `int`s. That raised a question
+nobody had asked: **how many other names does this compiler compile without a declaration?** The instrument is the warning
+the compiler already emits; nobody had collected it.
+
+**The corpus: 41 across 466 programs**, and every one is a library name in a program written without its header - `printf`
+(11), `open`/`malloc`/`close` (4 each), `read`/`memcmp` (3), `memset`/`exit` (2), plus five undeclared *variables* in
+programs that exist to be refused. That is a property of the corpus, not of the compiler: those programs are written the way
+a 1990 C program is written, and `clang` warns about them identically. Nothing to fix, and now measured rather than assumed.
+
+**The fourteen fixtures: made a gate, and it found one immediately.**
+
+```
+mimalloc compiles with names nothing declares, which are implicit `int`s: [
+    "src/alloc-posix.c: `_wgetenv` is not declared; it is taken to be a function returning `int`",
+]
+```
+
+`mimalloc`'s POSIX shim asks `_wgetenv` for a home directory. Nothing declared it, so it was an `int`, and the `wchar_t *`
+it returns would have been truncated to 32 bits - **in a fixture that passes**, because mimalloc's driver never walks that
+path. Declared in `stdlib.h` beside `getenv` (where `corecrt_wstdlib.h` puts it), and `_wgetenv`/`_wputenv` added to
+`C_RUNTIME` in the same change - which the runtime-list test insisted on, and that is the second gate to catch this one
+change.
+
+The gate is one assertion in `run_fixture_with`: no fixture may compile with a diagnostic whose message contains
+"is not declared". It costs nothing, it runs on all fourteen on every run, and it names the file and the name when it fires.
+
+Worth recording how the first attempt lied: compiling the fixtures with one `xcc -c *.c` per directory reported "none" for
+eight of them because `-c` takes one input and exited 2 - a census of failures, reading as a census of cleanliness. The
+second version used the shapes the suite uses (link, with each fixture's defines) and 9 of 12 compiled clean, 3 errored for
+their own reasons, and `mimalloc` never appeared because the suite's file list is the one that includes `src/alloc-posix.c`.
+The gate inside the harness is how that discovery stops depending on my loop being right.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 38 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M150 - 2026-11-28 - the module that was opened to reach two functions
 
 Review of `--print-search-dirs`. Three findings, and the first is the red flag the design skill names by name.

@@ -42,6 +42,13 @@ void abort(void);
 int atexit(void (*function)(void));
 
 char *getenv(const char *name);
+/* **The wide pair, from `corecrt_wstdlib.h`** - and found the day the fixture harness began refusing
+   a compile with a name nothing declares. `mimalloc`'s POSIX shim asks `_wgetenv` for a home
+   directory, nothing here declared it, so it was taken to be a function returning `int` and the
+   `wchar_t *` it really returns was truncated to 32 bits. mimalloc's driver does not walk that path,
+   which is why nothing noticed: the bug was in a fixture that passes. */
+wchar_t *_wgetenv(const wchar_t *name);
+int _wputenv(const wchar_t *envstring);
 int system(const char *command);
 
 void *bsearch(const void *key, const void *base, size_t count, size_t size,
