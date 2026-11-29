@@ -786,6 +786,28 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M140 - 2026-11-28 - the paren that ends it, and the edit that cut more than it meant to
+
+Review of the `__pragma` commit. Two things: a diagnostic that named the wrong mistake, and a scripted edit of mine that took
+a block out of the file without telling me.
+
+**The wrong mistake.** An unterminated `__pragma(pack(push, 4)` *was* refused, which is the important half - the words arrive
+without their closing paren and `pack` rejects the shape. But the message was `#pragma pack` listing the forms it accepts,
+which names a form the program never wrote. The paren is what ends a `__pragma`, so the check belongs where the paren is
+counted: `if !closed { "expected `)` after `__pragma(`" }`. Checked by mutation - removing the check makes the test fail with
+the old message.
+
+**And a reminder about tooling**: while checking that mutation, `grep` found the `if !closed` block *absent* from a file I had
+just tested - one of my scripted `s[:i] + s[j:]` edits had cut more than its anchor described, and only a failing test noticed.
+Scripted edits that splice by index need an assertion on *both* ends, which is why the re-add asserts `assert old in s and
+'if !closed' not in s` - the second half being the one that catches a double-apply.
+
+The extension is now in `docs/C99-SUPPORT.md` beside `__alignof` and `__has_builtin`: `__pragma` is the spelling that can live
+in a macro body, its words go to the same handler a `#pragma` goes to, and **without it the failure is silent** - a packed
+struct came out `sizeof 0`.
+
+**220 unit** (+1), 58 parser, 64 exe, 17 real, 37 CLI, 5 hostile; fmt and clippy clean.
+
 ### M139 - 2026-11-28 - the toolset that was installed, and the two searches that must not mix
 
 The install "failure" was the installer being right: **Visual Studio Build Tools 2022 was already installed** - `vswhere`

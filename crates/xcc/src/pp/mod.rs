@@ -930,16 +930,26 @@ impl Preprocessor<'_> {
             self.next(); // the `(`
             let mut words = Vec::new();
             let mut depth = 1usize;
+            let mut closed = false;
             while let Some(next) = self.next() {
                 if self.is_punct(&next.token, "(") {
                     depth += 1;
                 } else if self.is_punct(&next.token, ")") {
                     depth -= 1;
                     if depth == 0 {
+                        closed = true;
                         break;
                     }
                 }
                 words.push(next);
+            }
+            if !closed {
+                // **The paren is what ends a `__pragma`**, so running out of tokens is the mistake
+                // here and not something for a `pack` handler to notice later: without this the
+                // words arrive unterminated and the diagnostic is about `#pragma pack`'s forms,
+                // which names a form the program never wrote and hides the one it did.
+                self.error(raw.token.span, "expected `)` after `__pragma(`");
+                return;
             }
             self.pragma(&words, raw.token.span);
             return;
@@ -2926,6 +2936,23 @@ int c = V;"
             )[0]
             .severity,
             Severity::Error
+        );
+    }
+
+    /// **A `__pragma(` with no closing paren says so**, rather than letting the words reach a handler
+    /// that will describe a different mistake. The paren is what ends a `__pragma`, so running out of
+    /// tokens is the error; before this the words arrived unterminated and the message was
+    /// `#pragma pack` naming the forms it accepts - a form the program never wrote.
+    #[test]
+    fn an_unterminated_microsoft_pragma_names_the_missing_paren() {
+        let (_, diagnostics) = run("__pragma(pack(push, 4)
+int main(void) { return 0; }
+");
+        assert!(
+            diagnostics.iter().any(|diagnostic| diagnostic
+                .message
+                .contains("expected `)` after `__pragma(`")),
+            "{diagnostics:?}"
         );
     }
 
