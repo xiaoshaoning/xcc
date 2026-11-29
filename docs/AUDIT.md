@@ -786,6 +786,29 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M137 - 2026-11-25 - the agreement, enumerated
+
+The binary-literal bug was found by luck: I happened to try `#if`. A test written from a lucky probe is a test of the lucky
+probe, so the review's follow-up generalised it - **every integer literal spelling the parser reads must be read the same way
+by `#if`**, value *and* sign, and the test enumerates twenty of them:
+
+```
+0  00  010  0x1f  0X1F  0b101  0B101  42  1u  1U  1l  1L  1ul  1ULL
+2147483647  0x7fffffff  2147483648  4294967295  0xffffffff  0b1111...1
+```
+
+The program fails to *compile* if `#if` disagrees - `#error` inside a conditional per spelling - and fails to *run* if the
+parser disagrees, because the same comparisons are repeated in C. The sign is the half a second reader gets wrong quietly:
+`0xffffffff` is an `unsigned int` (C99 6.4.4.1p5), so `0xffffffff > 0` holds and `< 0` does not, and a `#if` folding it as
+signed would take the other branch. Mutating `eval.rs` back to its own radix chain fails the test with all three binary
+spellings named - the class, not the example.
+
+**And the program the test builds carries no escapes at all** - no string literal with a newline in it - because three layers
+of quoting (python building Rust building C) lost one twice while this test was being written, the second time inside a *doc
+comment*, and a test whose program is text should not need them. Values are counted in C and printed once, at the end.
+
+219 unit, 58 parser, **63 exe** (+1), 37 CLI, 6 invalid, 1 crt; fmt and clippy clean.
+
 ### M136 - 2026-11-25 - the literal with two readers, one of which learned later
 
 Review of the binary-literal commit. The feature was right and **incomplete in the way that matters**: there are two readers

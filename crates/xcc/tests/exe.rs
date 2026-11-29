@@ -97,6 +97,85 @@ fn a_stack_allocation_answers_to_the_names_programs_write() {
 /// Both extensions landed in one commit and the second half of GNU's rule was missing: `typeof(x++)`
 /// incremented `x`, because the operand was parsed in evaluated mode. `sizeof` had the right shape
 /// three lines away - `unevaluated` set around the parse - and the fix is the same two lines.
+/// **Every integer literal the parser reads, `#if` reads the same way** - value *and* sign.
+///
+/// The two readers are one function now (`literal::digits_value`), but that is a fact about today's
+/// code; this is the fact a program can see. Each pair is a spelling and the value it must have: the
+/// program fails to *compile* if `#if` disagrees (`#error` inside a conditional), and fails to *run*
+/// if the parser disagrees, because the same comparisons are repeated in C.
+///
+/// The sign is the half a second reader gets wrong quietly. `0xffffffff` is an `unsigned int`
+/// (C99 6.4.4.1p5), so `0xffffffff > 0` holds; the same digits in decimal could not, and `#if`
+/// folding them as signed would turn a conditional the other way.
+///
+/// The generated C carries no escapes at all - no string literal with a newline in it - because
+/// three layers of quoting are enough to lose one, and a program this test builds as text should
+/// not need them.
+/// should not need them.
+#[test]
+#[cfg(target_os = "windows")]
+fn every_integer_literal_is_read_the_same_way_by_the_parser_and_by_if() {
+    // (spelling, the value it must have)
+    let literals = [
+        ("0", "0"),
+        ("00", "0"),
+        ("010", "8"),
+        ("0x1f", "31"),
+        ("0X1F", "31"),
+        ("0b101", "5"),
+        ("0B101", "5"),
+        ("42", "42"),
+        ("1u", "1"),
+        ("1U", "1"),
+        ("1l", "1"),
+        ("1L", "1"),
+        ("1ul", "1"),
+        ("1ULL", "1"),
+        ("2147483647", "2147483647"),
+        ("0x7fffffff", "2147483647"),
+        ("2147483648", "2147483648"),
+        ("4294967295", "4294967295"),
+        ("0xffffffff", "4294967295"),
+        ("0b11111111111111111111111111111111", "4294967295"),
+    ];
+    let mut program = String::from(
+        "#include <stdio.h>
+",
+    );
+    for (spelling, value) in literals {
+        program.push_str(&format!(
+            "#if ({spelling}) != ({value})
+#error {spelling} is not {value} in #if
+#endif
+"
+        ));
+    }
+    program.push_str(
+        "int main(void) {
+    int bad = 0;
+",
+    );
+    for (spelling, value) in literals {
+        program.push_str(&format!(
+            "    if (({spelling}) != ({value})) bad++;
+"
+        ));
+    }
+    program.push_str(
+        "    if (!(0xffffffff > 0)) bad++;
+    if (0xffffffff < 0) bad++;
+    if (!(0b11111111111111111111111111111111 > 0)) bad++;
+    printf(\"bad=%d\", bad);
+    return bad;
+}
+",
+    );
+    let out = run_linked("literal-agreement", &program, &[]);
+    let printed = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{printed}");
+    assert_eq!(printed.trim_end(), "bad=0");
+}
+
 /// **Binary literals**, which C99 does not have and every compiler here reads: GCC since 2001 as an
 /// extension, C23 now, and chibicc's Unicode tables are written in them.
 ///
