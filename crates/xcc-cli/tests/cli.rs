@@ -462,8 +462,18 @@ fn the_search_directories_are_printed_in_the_order_they_are_searched() {
     assert!(out.contains("vcruntime.h"), "{out}");
     assert!(out.contains("bridged headers"), "{out}");
     assert!(out.contains("vadefs.h"), "{out}");
-    // And nothing was compiled: the flag is a question about the machine, not about a program.
+    // It says nothing else: no warning, nothing compiled.
     assert_eq!(output.stderr.len(), 0, "{}", stderr(&output));
+
+    // And it is a mode of its own - a flag that accepts `-c` and writes nothing would be the thing
+    // the `--map` guard exists to prevent.
+    let refused = run(xcc().arg("--print-search-dirs").arg("-c").arg("t.c"));
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("a mode of its own"),
+        "{}",
+        stderr(&refused)
+    );
 }
 
 #[test]

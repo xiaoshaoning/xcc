@@ -37,10 +37,7 @@ mod cir;
 mod compile;
 mod diag;
 mod explain;
-// Public because `--print-search-dirs` prints the two facts it owns: which header names this
-// compiler ships a bridge or a fallback for. The *directories* are `platform`'s, and that module is
-// public for the same reason.
-pub mod headers;
+mod headers;
 mod intern;
 mod lex;
 mod literal;
@@ -62,3 +59,8 @@ pub use options::{Budgets, CStandard, Options, Stamp};
 pub use pp::{preprocess, Includes, PpToken, Preprocessed};
 pub use render::{render, render_all, Format};
 pub use source::{Position, SourceFile};
+// **Two facts from `headers`, and not the module.** `--print-search-dirs` prints which header names
+// this compiler ships a bridge or a fallback for; `pub mod headers` would have exposed the whole
+// table, the `Disposition` type and the search itself to anyone who asked what a header is called,
+// which is an interface larger than the caller's need.
+pub use headers::{bridges, fallbacks};

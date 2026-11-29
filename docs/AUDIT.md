@@ -786,6 +786,26 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M150 - 2026-11-28 - the module that was opened to reach two functions
+
+Review of `--print-search-dirs`. Three findings, and the first is the red flag the design skill names by name.
+
+**Overexposure.** To reach `bridges()` and `fallbacks()` I made the whole module `pub mod headers;` - so the header table,
+the `Disposition` type, `builtin()`, `refusal()` and the search itself became public API because a *printer* needed two
+lists of names. The caller needs two facts; it now gets them by re-export (`pub use headers::{bridges, fallbacks}`) and the
+module stays private, which is what the interface being smaller than the callers' curiosity is supposed to look like.
+
+**A guard below its own early exit.** The "a flag may not accept and do nothing" check - the rule the `--map` guard already
+states - was written *after* the `if args.print_search_dirs { print; return }` block, so `--print-search-dirs -c t.c`
+printed the directories and exited 0. Moved above it, and the test now runs that exact command and expects the refusal.
+
+**A comment claiming a check the code did not make** (the arc's oldest rule, one more time): the test's last assertion was
+`output.stderr.len() == 0` under the comment "nothing was compiled", which it does not establish. The comment now says what
+the assertion says - "no warning, nothing compiled" - and the *combination* test is the one that pins the mode boundary.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 38 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M149 - 2026-11-28 - the decision that had no output
 
 Two leftovers from the skip audit, and then the flag that makes the audit's central fact observable.

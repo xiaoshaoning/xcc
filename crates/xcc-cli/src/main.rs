@@ -221,6 +221,20 @@ fn compile_command_line() -> ExitCode {
     if args.target == TargetArg::Dos16 {
         return dos16(&args);
     }
+    // **A mode of its own, like `--explain`**: it answers a question about the machine and writes
+    // nothing, so asking for it *and* an object would be a flag that accepts and does nothing -
+    // which is the one thing the `--map` guard below says a flag may not do.
+    if args.print_search_dirs
+        && (args.compile_only
+            || args.preprocess_only
+            || args.run
+            || args.explain
+            || args.map
+            || args.output.is_some())
+    {
+        eprintln!("xcc: --print-search-dirs is a mode of its own: no -c, -E, -o, --explain, --map or --run with it");
+        return ExitCode::from(2);
+    }
     if args.print_search_dirs {
         print_search_dirs();
         return ExitCode::SUCCESS;
@@ -633,7 +647,7 @@ fn print_search_dirs() {
         "  {}
 
 ",
-        xcc::headers::bridges().join(" ")
+        xcc::bridges().join(" ")
     ));
     out.push_str(
         "fallback headers (read only when neither this compiler nor the host has the name):
@@ -642,7 +656,7 @@ fn print_search_dirs() {
     out.push_str(&format!(
         "  {}
 ",
-        xcc::headers::fallbacks().join(" ")
+        xcc::fallbacks().join(" ")
     ));
     print!("{out}");
 }
