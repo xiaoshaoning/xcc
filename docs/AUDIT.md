@@ -786,6 +786,34 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M134 - 2026-11-25 - the test that spelled the path the function had just learned
+
+Review of the fallback-test commit. One finding, and it is the one this project keeps meeting: **the knowledge existed twice**.
+
+`a_fallback_header_carries_the_sdk_without_a_toolset` asks `windows_kits_directories()` for the Kits and compiles against them -
+good. But `every_sdk_directory_that_holds_windows_h_is_searched`, four lines above it in `platform.rs`, still **built the Kits
+path by hand** and re-derived "the newest version that has `um/windows.h`" with `read_dir` + `filter` + `max`. That was the
+third copy of the same knowledge, and it would have drifted the first time the layout changed - the function exists precisely so
+that nothing else has to know where the Kits keep their directories.
+
+The test asks now:
+
+```rust
+let kits = windows_kits_directories();
+for directory in kits { assert!(platform_directories().contains(&directory), ...) }
+```
+
+A relationship between two answers of the compiler, with no path spelling and no "newest version" logic - and the comment that
+records the original bug (`add` accepting a path only if it held `stdio.h`, which silently dropped `um` and `shared`) is kept,
+because that is why the test exists.
+
+One mechanical cost, and it is worth stating because it is a smell in the *test module*: `mod tests` imported
+`platform_directories` by name, so the new call needed the import list widened rather than a path added - which is fine, and
+what CI would have caught as a compile error had I run the lib tests before pushing. I did not, for a commit whose only change
+is in a test.
+
+219 unit, 17 real; fmt and clippy clean.
+
 ### M133 - 2026-11-25 - the fallback path made testable, and the triage that was already a gate
 
 Two steps, and the second is an admission.

@@ -122,8 +122,7 @@ pub fn windows_kits_directories() -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::platform_directories;
-    use std::path::PathBuf;
+    use super::{platform_directories, windows_kits_directories};
 
     /// Whatever this machine has, the answer is directories that exist - and it is the same answer
     /// twice. *Which* of them exist is a fact about the machine, so it is not asserted: a test that
@@ -142,30 +141,23 @@ mod tests {
     /// whether or not the Kits are installed.
     #[test]
     fn every_sdk_directory_that_holds_windows_h_is_searched() {
-        let kits = PathBuf::from("C:/Program Files (x86)/Windows Kits/10/Include");
-        let Ok(versions) = std::fs::read_dir(&kits) else {
+        // **Asked of the compiler, not spelled again.** This test used to build the Kits path by hand
+        // and re-derive "the newest version that has `um/windows.h`" - a third copy of knowledge that
+        // `windows_kits_directories` owns, and one that would have drifted the moment the function
+        // learned about a new layout. What it asserts is a *relationship* between two answers of the
+        // compiler, so it holds whether or not the Kits are installed.
+        let kits = windows_kits_directories();
+        if kits.is_empty() {
             eprintln!("no Windows Kits on this machine: the test is skipped");
             return;
-        };
-        let newest = versions
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.join("um/windows.h").is_file())
-            .max();
-        let Some(newest) = newest else {
-            eprintln!("no Windows Kits with `um/windows.h`: the test is skipped");
-            return;
-        };
+        }
         let searched = platform_directories();
-        for part in ["ucrt", "shared", "um"] {
-            let directory = newest.join(part);
-            if directory.is_dir() {
-                assert!(
-                    searched.contains(&directory),
-                    "{} holds headers and is not searched: {searched:?}",
-                    directory.display()
-                );
-            }
+        for directory in kits {
+            assert!(
+                searched.contains(&directory),
+                "{} holds headers and is not searched: {searched:?}",
+                directory.display()
+            );
         }
     }
 
