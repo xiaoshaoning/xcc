@@ -27,6 +27,12 @@ pub struct Jit {
     /// unresolvable one is a panic inside `cranelift-jit`, so the check is made against this where
     /// it can be a diagnostic.
     symbols: Vec<(String, *const u8)>,
+    /// The host's symbols alone, kept because the *runtime* half of `symbols` may be replaced: the
+    /// runtime is chosen by what the program calls, and that is known only once a unit is lowered.
+    host: Vec<(String, *const u8)>,
+    /// Whether the runtime has been chosen for this JIT. One choice per process, because two C
+    /// runtimes in one process is the corruption `crt.rs` warns about.
+    runtime_chosen: bool,
     /// Every name this JIT has already defined, across the sources added to it: a second source
     /// may call the first one's functions and take the address of its objects.
     defined: Vec<String>,
@@ -158,6 +164,11 @@ impl Jit {
                     .iter()
                     .map(|(name, address)| ((*name).to_owned(), *address))
                     .collect(),
+                host: symbols
+                    .iter()
+                    .map(|(name, address)| ((*name).to_owned(), *address))
+                    .collect(),
+                runtime_chosen: false,
                 defined: Vec::new(),
             });
         }
@@ -185,6 +196,13 @@ impl Jit {
                 .iter()
                 .map(|(name, address)| ((*name).to_owned(), *address))
                 .collect(),
+            host: symbols
+                .iter()
+                .map(|(name, address)| ((*name).to_owned(), *address))
+                .collect(),
+            // Cranelift registered this table with its builder, so it cannot change afterwards: the
+            // choice by required names is level 2's (see `compile`), and this records that.
+            runtime_chosen: true,
             defined: Vec::new(),
         })
     }
@@ -237,7 +255,29 @@ impl Jit {
                     .map(|func| names.resolve(func.name).to_owned()),
             ),
         );
-        for required in required_symbols(&unit) {
+        let required = required_symbols(&unit);
+        // **The runtime is chosen here, once, by what this program calls** - and this is the one place
+        // that knows a unit's required names *before* any code is loaded. The two runtimes are not
+        // nested (measured: `ucrtbase` exports 307 of the 355 names the headers declare, `msvcrt`
+        // 220, and `ucrtbase` lacks `printf`/`fprintf`/`gmtime` under those spellings while `msvcrt`
+        // lacks every `__stdio_common_*`), so no fixed order is right for every program - which makes
+        // this a choice rather than a preference.
+        //
+        // Level 2 only: it loads each unit itself, so the table can still change. Cranelift registers
+        // its table with `JITBuilder` when the JIT is built, so it keeps the classic-first runtime and
+        // its diagnostic names what is missing instead.
+        if !self.runtime_chosen {
+            let runtime = crate::back::crt::pick(&required);
+            let mut table: Vec<(String, *const u8)> = runtime
+                .iter()
+                .filter(|(name, _)| !self.host.iter().any(|(given, _)| given == name))
+                .map(|(name, address)| ((*name).to_owned(), *address))
+                .collect();
+            table.extend(self.host.iter().cloned());
+            self.symbols = table;
+            self.runtime_chosen = true;
+        }
+        for required in required {
             let given = self.symbols.iter().any(|(name, _)| *name == required);
             if !defined.contains(&required) && !given {
                 // A name a header declares and no runtime offers is a known exception with a

@@ -786,6 +786,35 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M129 - 2026-11-25 - the demand that was zero, and the runtime the program chooses
+
+The VLA stride was next. **The demand measurement said not to build it**: over 466 corpus programs, the refusal
+("a variable-length array whose element is also one") fires **zero times**, and the two apparent matches in the fixtures are
+a comment in sqlite (`[max_page_count] [PRAGMA]`) and a *compile-time* two-dimensional array (`fts5yycoverage[NSTATE][NTOKEN]`
+- both dimensions `#define`d). So `int m[rows][cols]` is theory for everything this project can measure, and the honest thing
+is to say so rather than build a stack-slot stride for code that does not exist. It stays in `C99-SUPPORT.md` as a named
+refusal, and this entry is the note that nobody has needed it yet.
+
+**So the `--run` runtime choice (M34), which was designed and waiting.** The two runtimes are not nested - `ucrtbase` exports
+307 of the 355 names the headers declare, `msvcrt` 220 - and the JIT loaded the classic one because it comes first. Now:
+
+- `crt::pick(required)` asks each library, with `GetProcAddress`, how many of the names *this program* requires it exports;
+  the first that covers all of them wins, and failing that the one that covers most. `exports` stopped being `#[cfg(test)]`
+  for the same reason (`pick` is its second caller), and `load_one(library)` was extracted so the one-library loader and the
+  chooser cannot disagree about what "load this runtime" means;
+- the choice happens in `Jit::compile` **after** the unit is lowered and before any code is loaded - the one point where a
+  unit's required names are known. Level 2 only, because it loads each unit itself; Cranelift registered its table with
+  `JITBuilder` when the JIT was built, and `runtime_chosen: true` in that constructor is where that fact is written down.
+
+**Measured**: `--run` a program calling `log2` returns 3 - C99, in the universal runtime, absent from the classic one, refused
+before this change and running after it. The control is the same program at `--opt-level 0`, which still refuses, because
+Cranelift's table was fixed at build. The test asserts the case that can be served; a program calling `printf` **and** `log2`
+still cannot run, and cannot: `ucrtbase` exports the `__stdio_common_*` spellings and not `printf`, so no single runtime
+covers both, and one C runtime per process is the rule the module exists for.
+
+219 unit, 58 parser, 61 exe, 36 CLI (+1), 15 real, 6 invalid, 1 crt, 6 x64; differential 417 ran / 0 mismatched; fmt and
+clippy clean.
+
 ### M128 - 2026-11-25 - the list that looked incomplete
 
 Review of the `arith $0` skip. One finding, and it is about a comment rather than the code.

@@ -304,6 +304,32 @@ fn without_c_it_links_an_exe_that_runs() {
 /// The second half is the failing direction, and it is the half that matters: a name the program
 /// *can* reach must still be an error. `kept` is a static function's address in a table, which
 /// outlives every call.
+/// **`--run` picks the C runtime by what the program calls.**
+///
+/// `log2` is C99 and the universal runtime has it; the classic `msvcrt` does not. Before the choice
+/// existed the JIT loaded the classic runtime because it comes first, and a program that called
+/// `log2` was refused with "one C runtime and that one does not export this name" - true, and a
+/// choice nobody made on the program's behalf. Level 2 loads each unit itself, so the required names
+/// are known before the table is fixed; that is why the choice lives there and not in the
+/// constructor.
+///
+/// A program that calls `printf` **and** `log2` still cannot run: the universal runtime exports the
+/// `__stdio_common_*` spellings and not `printf`, so no single runtime covers both, and one C runtime
+/// per process is the rule. This test asserts the case that can be served, which is the one the
+/// choice was made for.
+#[test]
+fn run_picks_the_c_runtime_that_has_what_the_program_calls() {
+    let temp = Temp::new("runtime-choice");
+    let source = temp.write(
+        "t.c",
+        r#"#include <math.h>
+int main(void) { return (int)log2(8.0); }
+"#,
+    );
+    let output = run(xcc().args(["--run"]).arg(&source));
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+}
+
 /// **Level 0 writes the addresses a file-scope initialiser holds**, in both kinds.
 ///
 /// `char *p = "hello"` is a data relocation to a string literal and `void *table[] = { f }` is one

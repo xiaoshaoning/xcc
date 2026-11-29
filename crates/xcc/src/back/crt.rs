@@ -520,6 +520,21 @@ pub(crate) fn missing_reason(name: &str) -> Option<&'static str> {
     )
 }
 
+/// The C runtime that covers `required` best, by name and address - **chosen by what the program
+/// calls**, which is the only way the choice can be right.
+///
+/// The two runtimes are not nested (measured: `ucrtbase` exports 307 of the 355 names the headers
+/// declare, `msvcrt` 220, and `ucrtbase` lacks `printf`/`fprintf`/`gmtime` under those spellings while
+/// `msvcrt` lacks every `__stdio_common_*`), so loading the first that answers decides which programs
+/// can run at all. The rule here is: the first library in `LIBRARIES` that exports **every** name
+/// asked for, and failing that the one that exports most of them - a program that cannot run should
+/// be refused for the names it really lacks, not for a runtime nobody chose on its behalf.
+///
+/// Empty where there is no Windows runtime to ask.
+pub(crate) fn pick(required: &[String]) -> Vec<(&'static str, *const u8)> {
+    platform::pick(required)
+}
+
 /// Every C runtime function this machine has, by name.
 ///
 /// Empty where there is no Windows C runtime to ask (the target is Windows x86-64, so on any other
@@ -547,7 +562,8 @@ mod platform {
     /// The same question a JIT asks, about one name - and the same loader, so that a test asking it
     /// is testing what a program will find rather than a list somebody typed. Test-facing: nothing
     /// in a build asks about one name.
-    #[cfg(test)]
+    /// Not test-only any more: `pick` asks it about every name a unit requires, which is the one
+    /// place a choice between two runtimes is made.
     pub(super) fn exports(library: &str, symbol: &str) -> bool {
         #[allow(unsafe_code)]
         // SAFETY: the process's own libraries, and names they may export; nothing is freed.
@@ -562,6 +578,29 @@ mod platform {
         }
     }
 
+    /// The runtime that covers `required` best: the first with all of them, else the most of them.
+    ///
+    /// Coverage is asked with `GetProcAddress` - the call the JIT makes - so a library that *says* it
+    /// exports a name in a table it also ships is not believed over the loader.
+    pub(super) fn pick(required: &[String]) -> Vec<(&'static str, *const u8)> {
+        let wanted: Vec<&str> = required
+            .iter()
+            .map(String::as_str)
+            .filter(|name| C_RUNTIME.contains(name))
+            .collect();
+        let mut best: Option<(usize, &'static str)> = None;
+        for library in LIBRARIES {
+            let covered = wanted.iter().filter(|name| exports(library, name)).count();
+            if covered == wanted.len() {
+                return load_one(library);
+            }
+            if best.is_none_or(|(most, _)| covered > most) {
+                best = Some((covered, library));
+            }
+        }
+        best.map_or_else(Vec::new, |(_, library)| load_one(library))
+    }
+
     /// Look every name up in **one** C runtime: the first that loads, and only it.
     ///
     /// One library, not whichever answers first: two CRTs in one process keep two heaps and two
@@ -572,19 +611,24 @@ mod platform {
     /// name the chosen library does not export is simply absent - `--run` then says it cannot call
     /// it, which is true.
     pub(super) fn load() -> Vec<(&'static str, *const u8)> {
+        LIBRARIES
+            .iter()
+            .find(|library| !load_one(library).is_empty())
+            .map_or_else(Vec::new, |library| load_one(library))
+    }
+
+    /// Every `C_RUNTIME` name one library exports, or nothing when it does not load.
+    pub(super) fn load_one(library: &'static str) -> Vec<(&'static str, *const u8)> {
         // SAFETY: the process's own runtime, and names it exports. The libraries are never freed:
         // the JIT that uses these addresses lives as long as the process cares to, and a
         // `FreeLibrary` while a compiled function held one would be the bug worth avoiding.
         #[allow(unsafe_code)]
         unsafe {
-            let mut module = std::ptr::null_mut();
-            for library in LIBRARIES {
-                let name = CString::new(library).expect("a library name without a NUL");
-                module = LoadLibraryA(name.as_ptr().cast());
-                if !module.is_null() {
-                    break;
-                }
-            }
+            // **The one asked for**, not the first that loads: `load` still tries them in order, but
+            // a caller that has measured which library has the names must get that library's
+            // addresses or the measurement was pointless.
+            let requested = CString::new(library).expect("a library name without a NUL");
+            let module = LoadLibraryA(requested.as_ptr().cast());
             if module.is_null() {
                 return Vec::new();
             }
