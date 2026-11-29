@@ -112,11 +112,13 @@ pub fn windows_sdk_directories() -> Vec<PathBuf> {
 
 /// The Windows Kits' three directories, newest version first, and **nothing else** - no toolset.
 ///
-/// Separate from [`windows_sdk_directories`] because the two answer different questions, and the
-/// difference is the one thing this machine and CI do not share: a machine with Visual Studio reads
-/// Microsoft's `vcruntime.h` and never sees this compiler's fallback, while a machine without one
-/// reads the fallback for every SDK header. Asking for the Kits alone makes the fallback path a test
-/// on *both* - which is what `a_fallback_header_carries_the_sdk_without_a_toolset` does.
+/// Separate from [`windows_sdk_directories`] because the two answer different questions: a machine
+/// with a toolset reads Microsoft's `vcruntime.h` and never sees this compiler's fallback, while a
+/// machine without one reads the fallback for every SDK header - and **both kinds exist among the
+/// machines that test this compiler**: the developer machine has a `BuildTools` toolset under
+/// `Program Files (x86)`, and CI's runner has no `Microsoft Visual Studio/2022` under either root
+/// (measured, 2026-11-28). Asking for the Kits alone makes the fallback path a test on *both*, which
+/// is what `a_fallback_header_carries_the_sdk_without_a_toolset` does.
 pub fn windows_kits_directories() -> Vec<PathBuf> {
     let mut directories: Vec<PathBuf> = Vec::new();
     let kits = PathBuf::from("C:/Program Files (x86)/Windows Kits/10/Include");

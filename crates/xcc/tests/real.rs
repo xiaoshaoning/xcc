@@ -845,12 +845,18 @@ int main(void) { return 0; }
 /// the same measurement as a run on any other.
 /// **The fallback headers carry the SDK on a machine with no toolset** — asked for explicitly.
 ///
-/// This machine has the Kits and an empty `Microsoft Visual Studio/2022`, so every SDK header read
-/// here goes through this compiler's own `vcruntime.h` and `vcruntime_startup.h`; CI has the toolset
-/// and reads Microsoft's. That is a good split - each machine witnesses one branch - but it left the
-/// fallback untested on any machine that *has* a toolset, which is to say on CI and on any developer
-/// who installs one. The test asks for the Kits' three directories and nothing else, so the fallback
-/// is exercised on both machines and the test means the same thing on each.
+/// **Measured, not assumed, and the first guess was wrong.** This machine has the Kits, an empty
+/// `Microsoft Visual Studio/2022` under `Program Files`, and a `BuildTools` toolset under
+/// `Program Files (x86)`; CI's runner has **no `Microsoft Visual Studio/2022` under either root** at
+/// all (`::notice::` from the workflow's oracle step, 2026-11-28). So the SDK fixtures read
+/// Microsoft's `vcruntime.h` on a developer machine with the build tools, and this compiler's own on
+/// the runner - one witness per branch, and which branch a machine is on is what
+/// `--print-search-dirs` answers.
+///
+/// This test asks for the Kits' three directories and nothing else, so the fallback is exercised on
+/// both machines and the test means the same thing on each - which is what makes it the one test
+/// that can be an assertion about the fallback rather than about whichever branch the machine
+/// happens to have.
 ///
 /// It also pins the two facts that took CI a red run to find: `_CRT_PACKING` (a pragma's argument)
 /// and `vcruntime_startup.h`'s `_crt_argv_mode`, which `<process.h>`'s chain needs.

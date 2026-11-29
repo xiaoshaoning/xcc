@@ -786,6 +786,37 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M153 - 2026-11-28 - the branch CI has been on, measured
+
+The question `M152` could only guess at now has an answer, and it is not the one the project believed:
+
+```
+::notice::no toolset root under /c/Program Files
+::notice::no toolset root under /c/Program Files (x86)
+```
+
+CI's runner has **no `Microsoft Visual Studio/2022` under either root**, so `windows_sdk_directories()` finds only the
+Kits there, and the SDK fixtures have read **this compiler's fallback `vcruntime.h`** on every CI run since the toolset
+search existed. `M139`'s "the SDK fixtures now read Microsoft's `vcruntime.h` on this machine as well as CI" was wrong
+about half of itself; `M152` said so as a hypothesis; this is the measurement.
+
+This machine, for contrast, has an *empty* `Program Files/Microsoft Visual Studio/2022` - the installer leaves the shell -
+and the real toolset only under `Program Files (x86)`, which is exactly the root that M138 found and M139 added. So the
+two machines witness one branch each, and the toolset branch has exactly one witness.
+
+Getting the fact needed a small detour: **job logs need repository admin, annotations do not.** The workflow's oracle step
+now emits a `::notice::` naming each toolset root it finds, which is readable through the API without a token - the same
+channel the failing-test reporting already uses. A gate that only reports on failure cannot tell you which of two
+environments it ran in, and "which branch did CI exercise" is now a fact in the annotations rather than a sentence in a
+commit message.
+
+Three doc comments corrected with it, all of which had stated the wrong thing confidently: `platform.rs`'s note on the two
+searches, `real.rs`'s note on what the fallback test witnesses, and (in `M152`) the stale "tried and reverted" comment that
+described the opposite of the code beneath it.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 38 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean; CI green on `e88ed81`, and the oracle step's annotations say which branch it is.
+
 ### M152 - 2026-11-28 - the tag that was cut on a red tree
 
 `v0.1.16` is tagged at `b5a0a77` and **its CI is red**. So was `c4d130e`, the commit that added `--print-search-dirs`, and
