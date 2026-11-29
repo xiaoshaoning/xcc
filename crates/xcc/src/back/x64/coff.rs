@@ -8,7 +8,7 @@
 //! needs to link `main` and nothing else - which is the whole of this slice's claim.
 
 use super::encode::{self, Relocation};
-use super::regalloc;
+use super::regalloc::{self, Allocation};
 use super::MachineFunction;
 
 /// The machine type for x86-64.
@@ -183,7 +183,8 @@ pub(crate) fn unwind_layout(unwind: &[FunctionUnwind]) -> UnwindLayout {
 }
 
 /// Encode every function into one image.
-pub(crate) fn assemble(functions: &[MachineFunction], data: Data) -> Image {
+pub(crate) fn assemble(functions: &[MachineFunction], data: Data) -> (Image, Vec<Allocation>) {
+    let mut allocations = Vec::with_capacity(functions.len());
     let mut text = Vec::new();
     let mut placed = Vec::new();
     let mut unwind = Vec::new();
@@ -191,6 +192,7 @@ pub(crate) fn assemble(functions: &[MachineFunction], data: Data) -> Image {
     for function in functions {
         let allocation = regalloc::allocate(function);
         let encoded = encode::function(function, &allocation);
+        allocations.push(allocation);
         placed.push(Placed {
             name: function.name.clone(),
             external: function.external,
@@ -215,13 +217,16 @@ pub(crate) fn assemble(functions: &[MachineFunction], data: Data) -> Image {
         );
         text.extend_from_slice(&encoded.code);
     }
-    Image {
-        text,
-        functions: placed,
-        lines,
-        data,
-        unwind,
-    }
+    (
+        Image {
+            text,
+            functions: placed,
+            lines,
+            data,
+            unwind,
+        },
+        allocations,
+    )
 }
 
 /// The `UNWIND_INFO` for one prologue: PE/COFF's four-byte header, then the operations as two-byte

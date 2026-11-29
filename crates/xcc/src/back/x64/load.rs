@@ -159,7 +159,8 @@ pub(crate) fn load(
 ) -> Result<Loaded, NotYet> {
     let functions = lower::lower(module, names)?;
     let data = super::data_section(module)?;
-    let image = coff::assemble(&functions, data);
+    // The allocations are what `--explain` reads, and a JIT'ed image has nobody to show them to.
+    let (image, _) = coff::assemble(&functions, data);
     let Image {
         text,
         functions,

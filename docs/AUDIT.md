@@ -786,6 +786,45 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M143 - 2026-11-28 - the listing that could not name a register
+
+`--explain` at level 2 printed `Call { dst: Some(VReg(2)), args: [VReg(0), VReg(1)] }`, because the listing was built from
+the *lowering* and allocation happens after it. So the mode that exists to answer "which register did the fourth argument
+get?" could not answer it, and the answer still needed `objdump` - the tool M127 needed for the 93%-of-copies measurement.
+
+It names registers now, and the allocation was already being computed one step away: `coff::assemble` runs
+`regalloc::allocate` per function and dropped the result. It hands the vector back, `assemble` builds the listing **after**
+it, so no second scan.
+
+```
+  lowered (before the encoder's argument and result moves):
+     5 |     printf("%d
+", a + b);
+       |   SymbolAddress { dst: %rbx, symbol: ".str0" }
+       |   Call { dst: Some(%rbx), name: "printf", args: [%rbx, %rsi], ... }
+```
+
+That parenthetical is not decoration: **the encoder moves call arguments into `rcx`/`rdx`/`r8`/`r9` afterwards**, so
+printing `%rbx` for printf's first argument without saying so reads as a bug in the allocator - it was the first thing I
+thought on seeing my own output.
+
+Three smaller decisions:
+
+- **`live_location` instead of `location`.** `locations` has a documented filler entry for values with no live range - "the
+  address of a function whose only use is the call that names it" - so printing it would show a register that is not there.
+  `Allocation` now carries `covered`, derived once from `positions.intervals_of` while `Positions` is still alive, and a
+  value with no range keeps its `VReg(n)`.
+- **`[spill+0x18]`, not `[rbp-0x18]`.** Which base register addresses a spill is the encoder's choice per access, so naming
+  one would be a claim this layer cannot make.
+- **`located` scans for `VReg(` in our own operation spelling.** That is a parser of our `Debug` output, which is why the
+  comment says so and why the alternative - a per-variant formatter - was not built: the operation set is large and the
+  spelling is already there.
+
+Mutation-checked: with `located` removed the test fails on `an unallocated value was printed`.
+
+221 unit, 58 parser, 64 exe, 17 real, 6 invalid, 1 crt, 37 CLI, 5 hostile, 6 x64, 4 bcc20-sys; differential 417 ran / 0
+mismatched; fmt and clippy clean.
+
 ### M142 - 2026-11-28 - the listing that compiled the program twice, and the comment that named the wrong difference
 
 Review of the `--explain` commit, and it had two defects - one in the code and one in the prose I wrote about it.

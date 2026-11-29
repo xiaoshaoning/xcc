@@ -23,7 +23,8 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use super::{BlockTerm, MachineFunction, VReg};
+pub(crate) use super::VReg;
+use super::{BlockTerm, MachineFunction};
 
 /// A machine register, by the number x86-64 encoding gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -48,6 +49,13 @@ impl Reg {
     /// a bug this compiler has made twice (see `thread_address`).
     pub(crate) const R8: Reg = Reg(8);
 }
+
+/// The ABI name of a register, for `--explain` and nothing else: the encoder works in numbers, and a
+/// name is a fact about the instruction set's spelling rather than about this compiler.
+const INTEGER_NAMES: [&str; 16] = [
+    "%rax", "%rcx", "%rdx", "%rbx", "%rsp", "%rbp", "%rsi", "%rdi", "%r8", "%r9", "%r10", "%r11",
+    "%r12", "%r13", "%r14", "%r15",
+];
 
 /// Where a value is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +128,8 @@ pub(crate) struct Allocation {
     /// a function whose only use is the call that names it - has no interval, so its entry here is
     /// meaningless and must not be read.
     pub locations: Vec<Location>,
+    /// Whether each value has a live range at all: `locations` is meaningless where this is false.
+    pub covered: Vec<bool>,
     /// The callee-saved general registers used, in the order the prologue saves them.
     pub saved: Vec<Reg>,
     /// The callee-saved XMM registers used, likewise: only these survive a call.
@@ -302,8 +312,21 @@ pub(crate) fn allocate(func: &MachineFunction) -> Allocation {
     // The prologue saves in a fixed order, so two runs of the compiler save in the same order.
     saved.sort();
     saved_floats.sort();
+    // Which values the scan gave a place. It is the same fact `locations`' comment calls the filler,
+    // asked once and kept, so a listing can tell "in `rax`" from "never allocated" without guessing.
+    let covered = (0..positions.value_count)
+        .map(|value| {
+            positions
+                .intervals_of
+                .get(value)
+                .copied()
+                .flatten()
+                .is_some()
+        })
+        .collect();
     Allocation {
         locations,
+        covered,
         saved,
         saved_floats,
         spill_bytes: spills * 8,
@@ -570,9 +593,37 @@ impl Positions {
 }
 
 /// A value's location, which the tests and the encoder both ask for.
+impl Location {
+    /// How `--explain` spells a location: `%rcx`, `%xmm3`, `[spill+0x18]`.
+    ///
+    /// A frame slot says `spill+`, not `[rbp-…]`, because **which base register addresses it is the
+    /// encoder's choice per access** - a spilled operand and a spilled result are not loaded through
+    /// the same register - so naming one here would be a claim this layer cannot make.
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            Location::Register(reg) => INTEGER_NAMES[reg.0 as usize].to_string(),
+            Location::Float(reg) => format!("%xmm{}", reg.0),
+            Location::Spill(offset) => format!("[spill+{offset}]"),
+        }
+    }
+}
+
 impl Allocation {
     /// Where `reg` lives.
     pub(crate) fn location(&self, reg: VReg) -> Location {
         self.locations[reg.0 as usize]
+    }
+
+    /// Where `reg` lives, or `None` when it has no live range at all.
+    ///
+    /// `location` answers with the allocator's *default* entry for a value nothing reads - the
+    /// address of a function whose only use is the call that names it is the case in the comment on
+    /// `locations` - and printing that as a register would be a wrong fact. This is the question
+    /// `--explain` has to ask instead.
+    pub(crate) fn live_location(&self, reg: VReg) -> Option<Location> {
+        match self.covered.get(reg.0 as usize) {
+            Some(true) => Some(self.locations[reg.0 as usize]),
+            _ => None,
+        }
     }
 }

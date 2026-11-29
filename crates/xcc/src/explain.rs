@@ -51,7 +51,14 @@ pub(crate) fn render(explained: &[Explained], files: &[SourceFile]) -> String {
         // operation, so this half resolves exactly as the `cir` half does - the line table and this
         // listing are the same fact read two ways.
         if !function.machine.is_empty() {
-            let _ = writeln!(out, "  lowered:");
+            // **`before the encoder's moves`**, because that is what is being shown: the lowering's
+            // operations with the registers the allocator chose, and the encoder then moves call
+            // arguments into `rcx`, `rdx`, `r8`, `r9` and results into `rax`. A listing that said
+            // only `lowered:` shows `printf`'s first argument in `%rbx` and reads as a bug.
+            let _ = writeln!(
+                out,
+                "  lowered (before the encoder's argument and result moves):"
+            );
             let mut shown: Option<u32> = None;
             for (span, operation) in &function.machine {
                 if let Some(line) = line_of(*span, files) {
@@ -126,7 +133,14 @@ mod tests {
                 "int main(void) { int a = 2; int b = 3; return a + b; }",
             )
             .expect("level 2 explains its own code");
-        assert!(text.contains("lowered:"), "{text}");
+        assert!(text.contains("lowered (before the encoder"), "{text}");
+        // A physical register, not the lowering's `VReg(n)`: that is the whole point of showing the
+        // listing after allocation.
+        assert!(text.contains("%r"), "no register was named: {text}");
+        assert!(
+            !text.contains("VReg("),
+            "an unallocated value was printed: {text}"
+        );
         assert!(
             !text.contains("cranelift:"),
             "the wrong back end is named: {text}"

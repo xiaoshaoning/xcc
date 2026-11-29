@@ -692,13 +692,17 @@ fn assemble(
     explain: bool,
 ) -> Result<(coff::Image, Vec<crate::back::Explained>), NotYet> {
     let functions = lower::lower(module, names)?;
+    let data = data_section(module)?;
+    let (image, allocations) = coff::assemble(&functions, data);
+    // **After `assemble`, not before it**: the listing shows where each value ended up, and that is
+    // the allocator's answer - which `assemble` has already paid for. Asking for it here costs no
+    // second scan, which is the same rule the listing itself follows.
     let explained = if explain {
-        explain_listing(module, &functions, names)
+        explain_listing(module, &functions, &allocations, names)
     } else {
         Vec::new()
     };
-    let data = data_section(module)?;
-    Ok((coff::assemble(&functions, data), explained))
+    Ok((image, explained))
 }
 
 /// **What this back end made of each function**, for `--explain`: every machine operation, in
@@ -715,23 +719,61 @@ fn assemble(
 fn explain_listing(
     module: &crate::cir::Module,
     functions: &[MachineFunction],
+    allocations: &[regalloc::Allocation],
     names: &crate::intern::Interner,
 ) -> Vec<crate::back::Explained> {
     functions
         .iter()
         .zip(&module.funcs)
-        .map(|(function, func)| crate::back::Explained {
+        .zip(allocations)
+        .map(|((function, func), allocation)| crate::back::Explained {
             name: function.name.clone(),
             cir: crate::back::cir_listing(&module.types, func, names),
             machine: function
                 .blocks
                 .iter()
                 .flat_map(|block| block.ops.iter().zip(&block.spans))
-                .map(|(op, span)| (*span, format!("{op:?}")))
+                .map(|(op, span)| (*span, located(&format!("{op:?}"), allocation)))
                 .collect(),
             listing: String::new(),
         })
         .collect()
+}
+
+/// An operation's own spelling with each `VReg(n)` replaced by where the allocator put it: `%rcx`, or
+/// `[spill+0x18]`.
+///
+/// **The text is this compiler's own `Debug` output**, so scanning for `VReg(` is safe: no other
+/// place in an operation's spelling can produce those five bytes. A value nothing reads keeps its
+/// `VReg(n)` - `live_location` answers `None` for it - because naming the allocator's filler entry
+/// would be a register that is not there.
+fn located(text: &str, allocation: &regalloc::Allocation) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("VReg(") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 5..];
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let index = rest[..digits].parse::<u32>().unwrap_or(u32::MAX);
+        // Skip the closing paren when there is one, so the replacement does not keep it.
+        let after = if rest[digits..].starts_with(')') {
+            &rest[digits + 1..]
+        } else {
+            &rest[digits..]
+        };
+        match allocation.live_location(regalloc::VReg(index)) {
+            Some(location) => out.push_str(&location.describe()),
+            None => {
+                out.push('v');
+                out.push_str(&index.to_string());
+            }
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The objects in the data section: their bytes, laid out in the order the module holds them, each
