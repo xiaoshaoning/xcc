@@ -3,6 +3,9 @@
 #ifndef XCC_STRING_H
 #define XCC_STRING_H
 
+// `stddef.h` for `size_t` and, below, `wchar_t` - the wide pair the SDK's `string.h` reaches
+// through `corecrt_wstring.h`. Not `wchar.h`: that would pull a second family of declarations this
+// file has no business bringing in.
 #include <stddef.h>
 
 void *memcpy(void *restrict to, const void *restrict from, size_t count);
@@ -22,6 +25,13 @@ int strncmp(const char *left, const char *right, size_t count);
    SDK's spelling - the UCRT exports these, and the SDK's own `stralign.h` is written in them. */
 int _stricmp(const char *left, const char *right);
 int _strnicmp(const char *left, const char *right, size_t count);
+/* **The wide pair belongs here too, because this file shadows the SDK's.** The SDK's `string.h`
+   opens with `#include <corecrt_wstring.h>`, which declares `_wcsicmp` and `_wcsnicmp` - so a
+   program that includes `<strings.h>`-by-way-of-`<windows.h>` has them. Ours did not, and the SDK's
+   `stralign.h` writes `return _wcsicmp(...)` inside a `static __inline` body: a warning on *every*
+   Windows compile, which is the class of warning a reader stops seeing. */
+int _wcsicmp(const wchar_t *left, const wchar_t *right);
+int _wcsnicmp(const wchar_t *left, const wchar_t *right, size_t count);
 int strcoll(const char *left, const char *right);
 size_t strxfrm(char *restrict to, const char *restrict from, size_t count);
 char *strchr(const char *text, int needle);

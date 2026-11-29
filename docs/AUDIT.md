@@ -786,6 +786,33 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M146 - 2026-11-28 - the warning with no cause, and the assertion that could not fail
+
+Review of the `intrin` commit. The gate repair held; three things around it did not.
+
+**The warning is understood now, and it was our header.** `stralign.h` writes `return _wcsicmp(...)` inside a `static
+__inline` body, and this compiler warned that `_wcsicmp` was not declared - on *every* Windows compile. The cause is one
+line of header graph: the SDK's `ucrt/string.h` opens with `#include <corecrt_wstring.h>`, which declares the wide
+comparison pair, and **this compiler ships a `string.h` that shadows it**. So a program that reached `_wcsicmp` through
+`<string.h>` had it under MSVC and not here. `_wcsicmp` and `_wcsnicmp` now sit beside `_stricmp`/`_strnicmp` in our
+`string.h`, and compiling `<windows.h>` prints nothing at all - which is the state a build with no diagnostics should be in.
+
+**An assertion that could not fail.** The probe I added in `M145` asserts which `vcruntime.h` was read, and its first
+version asked whether a file *named* `vcruntime.h` was read - but a bridge, a fallback and a host file are all called that,
+so it passed whichever had won. The text discriminates where the name cannot: `__security_check_cookie` is declared four
+times in Microsoft's copy and zero times in ours. Flipping the expectation makes it fail, which is what the first version
+could not do.
+
+**And a skip that hid itself.** The `intrin` test had its own `if no toolset intrin.h { return }` - a second, silent copy of
+the fact the probe had just established. Deleted: the fixture runs whenever the probe passes, and on a machine without the
+build tools it exercises the fallback branch instead, which is a configuration that exists.
+
+`include/intrin.h` also said "the fifteen the runtime implements" and the bit intrinsics made that number wrong - the same
+drift the README's header list had. The sentence no longer carries a count.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 37 CLI, 5 hostile, 6 x64, 4 bcc20-sys; differential 417 ran / 0
+mismatched; `<windows.h>` compiles with **no diagnostics**; fmt and clippy clean.
+
 ### M145 - 2026-11-28 - the gate that was dark, and the fourteen lines nobody ran
 
 The fourteenth fixture, `intrin`, was built to make "the toolset is found" mean "the toolset is used". It found something

@@ -743,13 +743,6 @@ fn intrin_compiles_msvcs_bit_intrinsics_against_the_toolset() {
     let Some(directories) = windows_sdk() else {
         return;
     };
-    if !directories
-        .iter()
-        .any(|path| path.join("intrin.h").is_file())
-    {
-        eprintln!("no toolset `<intrin.h>` on this machine: the intrin fixture skips");
-        return;
-    }
     let run = run_fixture_with(
         "intrin",
         "intrin",
@@ -893,6 +886,51 @@ fn windows_sdk() -> Option<Vec<PathBuf>> {
     match Compile::with_includes(options, includes).compile("probe.c", probe) {
         Ok(artifact) => {
             assert!(!artifact.bytes().is_empty(), "the probe wrote no object");
+            // **Which `vcruntime.h` was taken is the fact that keeps going wrong.** This compiler
+            // ships a *fallback* of it, found only when nothing else has the name, so a machine with
+            // the build tools must read Microsoft's and a machine without must read ours - and
+            // M139's claim that both branches were exercised here was wrong for a day because
+            // nothing asked. The probe now asks: the files it read are the preprocessor's list, and
+            // when a toolset directory holding `vcruntime.h` is on it, that file must be the one.
+            let toolset = directories
+                .iter()
+                .find(|path| path.join("vcruntime.h").is_file());
+            let options = Options {
+                opt_level: 2,
+                budgets: xcc::Budgets::for_a_compiler(),
+                ..Options::default()
+            };
+            let read = Compile::with_includes(options, Box::new(Fixtures(directories.clone())))
+                .preprocess("probe.c", probe)
+                .unwrap_or_else(|diagnostics| {
+                    panic!(
+                        "the probe's files could not be listed: {}",
+                        diagnostics.render(xcc::Format::Human)
+                    )
+                });
+            // **The *name* cannot answer this**: a bridge, a fallback and a host file are all called
+            // `vcruntime.h`, so an assertion on the name passes whichever was read - a test that
+            // cannot fail. The *text* can: `__security_check_cookie` is declared in Microsoft's copy
+            // (four times) and in none of this compiler's (zero).
+            let toolset_copy_read = read.files.iter().any(|file| {
+                file.name().ends_with("vcruntime.h")
+                    && file.text().contains("__security_check_cookie")
+            });
+            if toolset.is_some() {
+                assert!(
+                    toolset_copy_read,
+                    "the toolset has vcruntime.h and the compiler read its own copy instead: {:#?}",
+                    read.files
+                        .iter()
+                        .map(|file| file.name())
+                        .collect::<Vec<_>>()
+                );
+            } else {
+                assert!(
+                    !toolset_copy_read,
+                    "Microsoft's vcruntime.h was read although no toolset was found"
+                );
+            }
             eprintln!("the platform's headers are usable by this compiler: the SDK fixtures run");
             Some(directories)
         }
