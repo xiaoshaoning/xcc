@@ -182,8 +182,19 @@ pub(crate) fn unwind_layout(unwind: &[FunctionUnwind]) -> UnwindLayout {
     UnwindLayout { xdata, entries }
 }
 
+/// What one pass of the encoder produces: the image, and **where each function's values ended up**.
+///
+/// The two are one result rather than two calls because one loop over the functions makes both, and
+/// `--explain` is the only reader of the second: a caller that will not show anybody can ignore it,
+/// and a caller that will cannot ask for it from a second scan.
+pub(crate) struct Assembled {
+    pub image: Image,
+    /// One per function, in the order `assemble` was given them.
+    pub allocations: Vec<Allocation>,
+}
+
 /// Encode every function into one image.
-pub(crate) fn assemble(functions: &[MachineFunction], data: Data) -> (Image, Vec<Allocation>) {
+pub(crate) fn assemble(functions: &[MachineFunction], data: Data) -> Assembled {
     let mut allocations = Vec::with_capacity(functions.len());
     let mut text = Vec::new();
     let mut placed = Vec::new();
@@ -217,8 +228,8 @@ pub(crate) fn assemble(functions: &[MachineFunction], data: Data) -> (Image, Vec
         );
         text.extend_from_slice(&encoded.code);
     }
-    (
-        Image {
+    Assembled {
+        image: Image {
             text,
             functions: placed,
             lines,
@@ -226,7 +237,7 @@ pub(crate) fn assemble(functions: &[MachineFunction], data: Data) -> (Image, Vec
             unwind,
         },
         allocations,
-    )
+    }
 }
 
 /// The `UNWIND_INFO` for one prologue: PE/COFF's four-byte header, then the operations as two-byte

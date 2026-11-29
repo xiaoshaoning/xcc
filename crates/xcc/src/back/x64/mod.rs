@@ -693,16 +693,16 @@ fn assemble(
 ) -> Result<(coff::Image, Vec<crate::back::Explained>), NotYet> {
     let functions = lower::lower(module, names)?;
     let data = data_section(module)?;
-    let (image, allocations) = coff::assemble(&functions, data);
+    let assembled = coff::assemble(&functions, data);
     // **After `assemble`, not before it**: the listing shows where each value ended up, and that is
     // the allocator's answer - which `assemble` has already paid for. Asking for it here costs no
     // second scan, which is the same rule the listing itself follows.
     let explained = if explain {
-        explain_listing(module, &functions, &allocations, names)
+        explain_listing(module, &functions, &assembled.allocations, names)
     } else {
         Vec::new()
     };
-    Ok((image, explained))
+    Ok((assembled.image, explained))
 }
 
 /// **What this back end made of each function**, for `--explain`: every machine operation, in
@@ -722,6 +722,13 @@ fn explain_listing(
     allocations: &[regalloc::Allocation],
     names: &crate::intern::Interner,
 ) -> Vec<crate::back::Explained> {
+    // `functions` and `module.funcs` are the same functions in the same order, and one allocation per
+    // function comes back from the same loop - so a `zip` that quietly stopped early would print a
+    // truncated listing rather than fail. Asserted rather than hoped for.
+    debug_assert!(
+        functions.len() == module.funcs.len() && functions.len() == allocations.len(),
+        "the listing must have one set of CIR instructions and one allocation per lowered function"
+    );
     functions
         .iter()
         .zip(&module.funcs)
@@ -846,6 +853,31 @@ fn data_section(module: &crate::cir::Module) -> Result<coff::Data, NotYet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The listing's three cases**, which is what makes it honest: a value with a register, one in
+    /// a frame slot, and one the allocator never gave a place - the last keeps its `v<n>` rather than
+    /// naming `locations`' filler entry, which would be a register that is not there.
+    #[test]
+    fn an_operation_is_listed_with_where_the_allocator_put_its_values() {
+        let allocation = regalloc::Allocation {
+            locations: vec![
+                regalloc::Location::Register(regalloc::Reg::RCX),
+                regalloc::Location::Spill(8),
+                regalloc::Location::Register(regalloc::Reg::RAX),
+            ],
+            covered: vec![true, true, false],
+            saved: Vec::new(),
+            saved_floats: Vec::new(),
+            spill_bytes: 16,
+        };
+        assert_eq!(
+            located(
+                "Call { dst: Some(VReg(0)), args: [VReg(1)], tail: Some(VReg(2)) }",
+                &allocation
+            ),
+            "Call { dst: Some(%rcx), args: [[spill+8]], tail: Some(v2) }"
+        );
+    }
 
     #[test]
     fn an_operation_knows_what_it_reads_and_writes() {

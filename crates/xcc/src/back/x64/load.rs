@@ -160,7 +160,8 @@ pub(crate) fn load(
     let functions = lower::lower(module, names)?;
     let data = super::data_section(module)?;
     // The allocations are what `--explain` reads, and a JIT'ed image has nobody to show them to.
-    let (image, _) = coff::assemble(&functions, data);
+    let assembled = coff::assemble(&functions, data);
+    let image = assembled.image;
     let Image {
         text,
         functions,

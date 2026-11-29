@@ -786,6 +786,29 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M144 - 2026-11-28 - the pair that said which one by position, and the array that trusted a constant
+
+Review of the register-listing commit. The behaviour was right; three things around it were not.
+
+**A tuple return where two facts needed names.** `coff::assemble` began returning `(Image, Vec<Allocation>)`, and both callers
+read it by position - `let (image, _)` - which is the container the design skill names for exactly this reason: `Assembled` now
+says which half is which, and the doc comment says *why they are one result* (one loop makes both, `--explain` is the only
+reader of the second).
+
+**A triple `zip` that would have truncated in silence.** `explain_listing` pairs `functions`, `module.funcs` and
+`allocations`; `zip` stops at the shortest, so a lowering that ever produced one function fewer would print a short listing
+with no complaint. `debug_assert!` on the three lengths now, with the invariant in the message - the same rule as the image's
+"reserved N and needed more".
+
+**And two facts about the same registers, with nothing tying them together.** `INTEGER_NAMES` is a second place that knows
+the register numbering the `Reg` constants own, so the listing could name the wrong register in a way no other test can see.
+A test now spells `%rax`, `%rcx`, `%rsp`, `%rbp`, `%r8`, one `%xmm3` and one `[spill+24]`; swapping the first two entries
+fails it. `located` likewise gained the three cases it has to get right in one assertion - register, frame slot, and a value
+with no live range keeping its `v<n>`.
+
+223 unit (+2), 58 parser, 64 exe, 17 real, 6 invalid, 1 crt, 37 CLI, 5 hostile, 6 x64; differential 417 ran / 0 mismatched;
+fmt and clippy clean.
+
 ### M143 - 2026-11-28 - the listing that could not name a register
 
 `--explain` at level 2 printed `Call { dst: Some(VReg(2)), args: [VReg(0), VReg(1)] }`, because the listing was built from

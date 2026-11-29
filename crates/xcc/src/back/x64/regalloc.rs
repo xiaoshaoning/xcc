@@ -627,3 +627,24 @@ impl Allocation {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **The name table against the constants that own the numbering.** Two facts about the same
+    /// registers - `RSP` is `Reg(4)` and `"%rsp"` is entry four - so the test is what stops the
+    /// array from drifting when a constant moves: the listing would otherwise name the wrong register
+    /// in a way no other test can see.
+    #[test]
+    fn a_location_spells_itself_the_way_the_constants_name_it() {
+        assert_eq!(Location::Register(Reg::RAX).describe(), "%rax");
+        assert_eq!(Location::Register(Reg::RCX).describe(), "%rcx");
+        assert_eq!(Location::Register(Reg::RSP).describe(), "%rsp");
+        assert_eq!(Location::Register(Reg::RBP).describe(), "%rbp");
+        assert_eq!(Location::Register(Reg::R8).describe(), "%r8");
+        assert_eq!(Location::Float(Reg(3)).describe(), "%xmm3");
+        // A frame slot does not say which base register reaches it: the encoder chooses per access.
+        assert_eq!(Location::Spill(24).describe(), "[spill+24]");
+    }
+}
