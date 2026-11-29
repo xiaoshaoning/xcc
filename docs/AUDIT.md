@@ -786,6 +786,34 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M135 - 2026-11-25 - the compiler that is a Unix program, and the two gaps it still found
+
+Next was "compile a C compiler": **chibicc** at `D:/Projects/github/chibicc`, ~8 900 lines of C11, self-hosting. The measurement
+came first and it was blunt:
+
+- `chibicc.h` includes `<glob.h>` and `<sys/wait.h>`, and **ucrt64 has neither** - 8 of its 9 files failed on the include before
+  any of our diagnostics ran;
+- with two empty stubs (the eight files use nothing from them) the real errors appeared, and they were `strndup` and
+  `open_memstream` - **glibc**, not just POSIX. chibicc is a Unix program through and through: it forks, execs a linker, and
+  writes its output through `open_memstream`. Porting it would make it our code, and a fixture has to be the library's.
+
+**So it is not a target, and the entry exists so nobody re-measures it.** But it exposed two gaps that are ours, and one is
+small:
+
+**Binary literals** - `0b11000000` in `unicode.c`, 23 errors, because C99 has no `0b` and every compiler here reads it anyway
+(GCC since 2001 as an extension, C23 formally, and chibicc's Unicode tables are written in it). C23 6.4.4.1p5 groups `0b` with
+`0x` for *typing*, so the radix decides the type as well as the value: `0b1000…` with thirty-one zeros is an `unsigned int`
+where the same digits in decimal could not be. `unicode.c` now compiles with **0** errors, and the test prints the value as
+`int` and as `unsigned` to show both readings, against `clang`'s numbers.
+
+**And `&(Type){TY_VOID, 1, 1}` at file scope** - an address of a *compound literal* in a static initialiser, `type.c` thirteen
+times and `parse.c` once. That one is not small: the compound literal needs an object with a name of the compiler's making
+before the initialiser can hold its address, which is a front-end change to how compound literals are placed and a relocation
+in `ADR-004`'s data section. **Named here, not built**: nothing in the thirteen fixtures or the corpus needs it, and the
+demand lesson from the VLA stride applies.
+
+219 unit, 58 parser, **62 exe** (+1), 37 CLI, 6 x64; differential 417 ran / 0 mismatched; fmt and clippy clean.
+
 ### M134 - 2026-11-25 - the test that spelled the path the function had just learned
 
 Review of the fallback-test commit. One finding, and it is the one this project keeps meeting: **the knowledge existed twice**.

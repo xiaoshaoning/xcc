@@ -97,6 +97,28 @@ fn a_stack_allocation_answers_to_the_names_programs_write() {
 /// Both extensions landed in one commit and the second half of GNU's rule was missing: `typeof(x++)`
 /// incremented `x`, because the operand was parsed in evaluated mode. `sizeof` had the right shape
 /// three lines away - `unevaluated` set around the parse - and the fix is the same two lines.
+/// **Binary literals**, which C99 does not have and every compiler here reads: GCC since 2001 as an
+/// extension, C23 now, and chibicc's Unicode tables are written in them.
+///
+/// Typed like a hexadecimal constant and not like a decimal one (C23 6.4.4.1p5 groups `0b` with
+/// `0x`), so `0b1000...0` with thirty-one zeros is an `unsigned int` where the same value in decimal
+/// could not be. The program prints the value as `int` and as `unsigned` to show both readings, and
+/// the numbers are `clang`'s for the same source.
+#[test]
+#[cfg(target_os = "windows")]
+fn a_binary_literal_is_read_and_typed_like_a_hexadecimal_one() {
+    let program = r#"#include <stdio.h>
+int main(void) {
+    printf("%d %d %u %u\n", 0b1010, 0B11, 0b11111111111111111111111111111111u, 0b1010u + 1u);
+    return 0;
+}
+"#;
+    let out = run_linked("binary-literals", program, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let printed = String::from_utf8_lossy(&out.stdout).replace("\r", "");
+    assert_eq!(printed, "10 3 4294967295 11\n");
+}
+
 /// **`__alignof` takes a type or an expression**, which is MSVC's spelling and not `_Alignof`'s.
 ///
 /// The numbers are the ones a `gcc` build of the same source prints (`8 8 8 1 4`), and the last one
