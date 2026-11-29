@@ -786,6 +786,54 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M145 - 2026-11-28 - the gate that was dark, and the fourteen lines nobody ran
+
+The fourteenth fixture, `intrin`, was built to make "the toolset is found" mean "the toolset is used". It found something
+older and worse first: **every Windows SDK fixture in `tests/real.rs` had been returning early and reporting `ok`.**
+
+`windows_sdk()` asks whether the platform's headers are usable and, when they are not, printed a line and returned `None`.
+Each SDK test then does `let Some(directories) = windows_sdk() else { return }` - so `sqlite`, `bzip2`, `win32`,
+`the_sdks_own_windows_h_compiles` and the new `intrin` were all *skips*, and the suite said `17 passed`. The line explaining
+why goes to stderr and is captured by the harness; it is visible only under `--nocapture`. The gate had been dark since the
+toolset entered the search path, and the `M139` claim that the SDK fixtures read Microsoft's `vcruntime.h` "on this machine
+as well as CI" was false - `git show ee7a1fd:crates/xcc/include/vadefs.h` has no `uintptr_t` in it, and without one the probe
+cannot compile `vcruntime.h` at all.
+
+**Two fixes, one cause.** The probe now *panics* with the first six diagnostics when a header set exists and does not compile:
+a machine with no SDK is a skip, a machine whose SDK the compiler cannot read is a failure - and the failure names the file,
+the line and the message, which is what turned this from a day of silence into a ten-line diagnosis.
+
+**And the cause was one typedef in one bridge.** The toolset's `vadefs.h` is where Microsoft defines `uintptr_t` and
+`intptr_t`, and this compiler **shadows that file** (its `vadefs.h` is a bridge, for `va_list`). So `vcruntime.h` read
+`void __cdecl __security_check_cookie(_In_ uintptr_t _StackCookie);` with `uintptr_t` unknown, took it for a parameter named
+`uintptr_t`, and wanted a `)` where `_StackCookie` was. Five errors, and the probe's job is to say "not usable" and move on.
+`uintptr_t` and `intptr_t` now live in the bridge beside `_CRT_PACKING` - the same lesson in the same file, twice: **whatever
+the shadowed file declares, the shadow must declare.**
+
+A wrong turn, kept: I first bridged `sal.h` with mingw's 457 empty annotation macros. It broke the Kits'
+`kernelspecs.h`, which defines `_IRQL_requires_same_` in terms of `_SAL2_Source_` and expects Microsoft's own `sal.h` chain
+underneath - three "expected a type specifier" errors. Microsoft's `sal.h` was never the problem: it defines `_In_`
+unconditionally and terminates in empty macros when the compiler is not MSVC. Reverted, and the failure it produced is the
+reason the note is here.
+
+**The fixture itself** (14th): a SipHash-style mixer over `_rotl64`, `_umul128`, `_byteswap_ulong`/`_uint64`, `__popcnt`/
+`__popcnt64`, `_BitScanForward` and the 128-bit shifts, compiled against the toolset's include directory. Six of them were
+declared nowhere - `_rotl64`, `_byteswap_ulong`, `_byteswap_uint64`, `__popcnt`, `__popcnt64`, `_BitScanForward` - so each was
+an implicit `int`, which is the `xxhash` truncation class. They are now in all three places that must agree (the parser's
+table, the bridge `x86intrin.h`, the runtime `main.c`), and the three-way agreement already had a test.
+
+Two cases are deliberately *not* asserted: what `_BitScanForward` leaves in `index` when the mask is 0. Microsoft documents
+it as untouched, gcc's header writes 0, clang's writes -4 on this machine - so the driver prints only the return value, and
+`gcc` and `clang` agree byte for byte on everything it does print. Mutation-checked: masking the 64-bit rotates by 31 instead
+of 63 changes the state to `8b626ab2cfd76305` and the test fails.
+
+One warning remains and is not understood: `stralign.h: warning: `_wcsicmp` is not declared` on every compile of
+`<windows.h>` - it survives adding `<wchar.h>`, so it is not a visibility problem, and `stralign.h` alone fails earlier
+(`LPUWSTR` needs `windows.h`), so the two-line triage stops there. Recorded rather than guessed at.
+
+223 unit, 58 parser, 64 exe, **18 real (14 fixtures, all SDK ones now actually running)**, 6 invalid, 1 crt, 37 CLI, 5 hostile,
+6 x64, 4 bcc20-sys; differential 417 ran / 0 mismatched; fmt and clippy clean.
+
 ### M144 - 2026-11-28 - the pair that said which one by position, and the array that trusted a constant
 
 Review of the register-listing commit. The behaviour was right; three things around it were not.

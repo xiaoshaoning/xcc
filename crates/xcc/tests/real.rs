@@ -721,6 +721,58 @@ done
     );
 }
 
+/// **`intrin`: the Microsoft bit intrinsics, compiled against the toolset's own headers.**
+///
+/// This is the fixture that makes "the toolset is found" mean "the toolset is used": the SDK's
+/// `windows.h` and the build tools' include directory, with `<intrin.h>` answered by this compiler's
+/// bridge exactly as MSVC's own header would have been.
+///
+/// What it measures is the failure class that broke `xxhash` - an intrinsic the header does not
+/// declare becomes an implicit `int`, and a 64-bit result truncated to 32 still looks like a number.
+/// `_rotl64`, `_byteswap_uint64`, `__popcnt64` and `_BitScanForward` were all in that state before
+/// this fixture existed; the expected output is `clang`'s build of the same source, and `gcc`'s
+/// agrees with it byte for byte.
+///
+/// Two cases in the driver are deliberately *not* asserted, because the answer is undefined: what
+/// `_BitScanForward` leaves in `index` when the mask is 0. Microsoft documents "untouched", gcc's
+/// and clang's headers each write something else (0 and -4 here), so the driver prints only the
+/// return value and this test can be a portability statement as well as a correctness one.
+#[test]
+#[cfg(target_os = "windows")]
+fn intrin_compiles_msvcs_bit_intrinsics_against_the_toolset() {
+    let Some(directories) = windows_sdk() else {
+        return;
+    };
+    if !directories
+        .iter()
+        .any(|path| path.join("intrin.h").is_file())
+    {
+        eprintln!("no toolset `<intrin.h>` on this machine: the intrin fixture skips");
+        return;
+    }
+    let run = run_fixture_with(
+        "intrin",
+        "intrin",
+        &["driver.c"],
+        &[],
+        xcc::CStandard::default(),
+        &directories,
+        &[],
+    );
+    let out = String::from_utf8_lossy(&run.stdout).into_owned();
+    assert_eq!(run.status.code(), Some(0), "{out}");
+    assert_eq!(
+        out.replace('\r', ""),
+        "state bff2b4ebee6a6db9
+swap32 03020100 swap64 b96d6aeeebb4f2bf
+popcnt 5 42
+bsf 1 14
+bsf-zero 0
+shifts 6bff2b4ebee6a6db 6bff2b4ebee6a6db
+"
+    );
+}
+
 /// **The SDK's own `windows.h` compiles**, which is what the platform search was for.
 ///
 /// Every other SDK test asks whether some *program* can use a header. This one asks the question in
@@ -844,11 +896,29 @@ fn windows_sdk() -> Option<Vec<PathBuf>> {
             eprintln!("the platform's headers are usable by this compiler: the SDK fixtures run");
             Some(directories)
         }
-        Err(_) => {
-            eprintln!(
-                "the platform's headers are not usable by this compiler: the SDK fixtures skip"
+        // **A header set that exists and does not compile is a failure, not a skip.** This branch
+        // used to print a line and return `None`, which turned every SDK fixture in this file into a
+        // test that returns early and reports `ok` - so the whole Windows gate was dark for a day
+        // while the suite said "17 passed". The line was only visible under `--nocapture`, and a
+        // gate whose absence is an `ok` is not a gate.
+        //
+        // Only "this machine has no SDK at all" is a skip, and that is decided above.
+        Err(diagnostics) => {
+            let messages: Vec<String> = diagnostics
+                .items()
+                .iter()
+                .map(|d| {
+                    format!(
+                        "{}: {}",
+                        d.file.clone().unwrap_or_else(|| String::from("?")),
+                        d.message
+                    )
+                })
+                .take(6)
+                .collect();
+            panic!(
+                "the SDK is on this machine and the compiler cannot read it, so every SDK fixture would skip: {messages:#?}"
             );
-            None
         }
     }
 }

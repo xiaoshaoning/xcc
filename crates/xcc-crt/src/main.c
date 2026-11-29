@@ -857,6 +857,106 @@ long long _mul128(long long a, long long b, long long *high) {
     return (long long)low;
 }
 
+/* The bit intrinsics, in C. Microsoft's rotates take their count modulo the width, so a count of 32
+ * on a 32-bit value is the value - and the shift by the width, which is undefined in C, is the case a
+ * naive `(x << n) | (x >> (w - n))` gets wrong. */
+unsigned long _rotl(unsigned long value, int shift) {
+    unsigned int count = (unsigned int)shift & 31u;
+    if (count == 0) return value;
+    return (value << count) | (value >> (32u - count));
+}
+
+unsigned long _rotr(unsigned long value, int shift) {
+    unsigned int count = (unsigned int)shift & 31u;
+    if (count == 0) return value;
+    return (value >> count) | (value << (32u - count));
+}
+
+unsigned long long _rotl64(unsigned long long value, int shift) {
+    unsigned int count = (unsigned int)shift & 63u;
+    if (count == 0) return value;
+    return (value << count) | (value >> (64u - count));
+}
+
+unsigned long long _rotr64(unsigned long long value, int shift) {
+    unsigned int count = (unsigned int)shift & 63u;
+    if (count == 0) return value;
+    return (value >> count) | (value << (64u - count));
+}
+
+unsigned short _byteswap_ushort(unsigned short value) {
+    return (unsigned short)((value << 8) | (value >> 8));
+}
+
+unsigned long _byteswap_ulong(unsigned long value) {
+    return ((value & 0x000000FFu) << 24) | ((value & 0x0000FF00u) << 8) |
+           ((value & 0x00FF0000u) >> 8) | ((value & 0xFF000000u) >> 24);
+}
+
+unsigned long long _byteswap_uint64(unsigned long long value) {
+    return ((unsigned long long)_byteswap_ulong((unsigned long)(value & 0xFFFFFFFFu)) << 32) |
+           (unsigned long long)_byteswap_ulong((unsigned long)(value >> 32));
+}
+
+unsigned int __popcnt(unsigned int value) {
+    unsigned int count = 0;
+    while (value != 0) {
+        value &= value - 1u;
+        count++;
+    }
+    return count;
+}
+
+unsigned long long __popcnt64(unsigned long long value) {
+    unsigned long long count = 0;
+    while (value != 0) {
+        value &= value - 1u;
+        count++;
+    }
+    return count;
+}
+
+/* **The index is written only when the mask has a bit in it**, and the return value says which
+ * happened, because that is the SDK's contract: a caller may pass a pointer to a variable it has
+ * already set and read it only when the answer is 1. */
+unsigned char _BitScanForward(unsigned long *index, unsigned long mask) {
+    unsigned long bit;
+    if (mask == 0) return 0;
+    for (bit = 0; (mask & 1u) == 0; bit++) mask >>= 1;
+    *index = bit;
+    return 1;
+}
+
+unsigned char _BitScanReverse(unsigned long *index, unsigned long mask) {
+    unsigned long bit = 31;
+    if (mask == 0) return 0;
+    while ((mask & 0x80000000u) == 0) {
+        mask <<= 1;
+        bit--;
+    }
+    *index = bit;
+    return 1;
+}
+
+unsigned char _BitScanForward64(unsigned long *index, unsigned long long mask) {
+    unsigned long bit;
+    if (mask == 0) return 0;
+    for (bit = 0; (mask & 1u) == 0; bit++) mask >>= 1;
+    *index = bit;
+    return 1;
+}
+
+unsigned char _BitScanReverse64(unsigned long *index, unsigned long long mask) {
+    unsigned long bit = 63;
+    if (mask == 0) return 0;
+    while ((mask & 0x8000000000000000ull) == 0) {
+        mask <<= 1;
+        bit--;
+    }
+    *index = bit;
+    return 1;
+}
+
 /* The Microsoft intrinsics a Windows SDK's headers *declare*.
  *
  * These are the SDK's own names, with the SDK's own signatures - `__shiftright128(unsigned __int64,

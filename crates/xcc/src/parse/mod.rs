@@ -265,6 +265,51 @@ const INTRINSICS: &[(&str, &str, &[&str])] = &[
         "long long",
         &["long long", "long long", "long long *"],
     ),
+    // **The bit intrinsics**, which the toolset's `<intrin.h>` declares and this compiler's bridge
+    // shadows: a program built with the MSVC build tools writes `_rotl64` in its mixer, and until
+    // these were here it got an implicit `int` - the `xxhash` failure class, silent because a
+    // 64-bit result truncated to 32 still looks like a number.
+    ("_rotl", "unsigned long", &["unsigned long", "int"]),
+    ("_rotr", "unsigned long", &["unsigned long", "int"]),
+    (
+        "_rotl64",
+        "unsigned long long",
+        &["unsigned long long", "int"],
+    ),
+    (
+        "_rotr64",
+        "unsigned long long",
+        &["unsigned long long", "int"],
+    ),
+    ("_byteswap_ushort", "unsigned short", &["unsigned short"]),
+    ("_byteswap_ulong", "unsigned long", &["unsigned long"]),
+    (
+        "_byteswap_uint64",
+        "unsigned long long",
+        &["unsigned long long"],
+    ),
+    ("__popcnt", "unsigned int", &["unsigned int"]),
+    ("__popcnt64", "unsigned long long", &["unsigned long long"]),
+    (
+        "_BitScanForward",
+        "unsigned char",
+        &["unsigned long *", "unsigned long"],
+    ),
+    (
+        "_BitScanReverse",
+        "unsigned char",
+        &["unsigned long *", "unsigned long"],
+    ),
+    (
+        "_BitScanForward64",
+        "unsigned char",
+        &["unsigned long *", "unsigned long long"],
+    ),
+    (
+        "_BitScanReverse64",
+        "unsigned char",
+        &["unsigned long *", "unsigned long long"],
+    ),
     (
         "__stosb",
         "void",

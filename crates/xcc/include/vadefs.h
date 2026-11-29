@@ -26,6 +26,25 @@
 #define _CRT_PACKING 8
 #endif
 
+/* **`uintptr_t` and `intptr_t` are *this file's* in Microsoft's toolset**, and this bridge shadows
+ * that file - so a machine using the toolset got `void __cdecl __security_check_ai_cookie(_In_
+ * uintptr_t _StackCookie);` with `uintptr_t` unknown, the parameter read as a name of type `int`,
+ * and five errors inside `vcruntime.h`. The same lesson as `_CRT_PACKING` above, in the same file,
+ * found the same way: whatever the shadowed file declares, the shadow must declare.
+ *
+ * Gated on `_WIN64` exactly as the toolset's copy is, because that is the difference between the two
+ * widths and this compiler never follows the other branch. */
+#ifndef _UINTPTR_T_DEFINED
+#define _UINTPTR_T_DEFINED
+#ifdef _WIN64
+typedef unsigned __int64 uintptr_t;
+typedef __int64 intptr_t;
+#else
+typedef unsigned int uintptr_t;
+typedef int intptr_t;
+#endif
+#endif
+
 /* `stdarg.h` above has defined `va_list` and the four macros. The SDK's names for them: */
 #ifndef _VA_LIST_DEFINED
 #define _VA_LIST_DEFINED

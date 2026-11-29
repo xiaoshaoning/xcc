@@ -52,6 +52,28 @@ unsigned long long _umul128(unsigned long long Multiplier, unsigned long long Mu
                             unsigned long long *HighProduct);
 long long _mul128(long long Multiplier, long long Multiplicand, long long *HighProduct);
 
+/* **The bit intrinsics.** A compiler that writes a mixer or a hash - the way SipHash and xxHash are
+ * written - uses these, and every one of them has a 64-bit or pointer-shaped result that an implicit
+ * `int` would quietly truncate. The rotates take their count modulo the width, as Microsoft's do
+ * (`_rotl64(v, 0)` is `v`, not a shift by 64 which is undefined). */
+
+unsigned long _rotl(unsigned long Value, int Shift);
+unsigned long _rotr(unsigned long Value, int Shift);
+unsigned long long _rotl64(unsigned long long Value, int Shift);
+unsigned long long _rotr64(unsigned long long Value, int Shift);
+unsigned short _byteswap_ushort(unsigned short Value);
+unsigned long _byteswap_ulong(unsigned long Value);
+unsigned long long _byteswap_uint64(unsigned long long Value);
+unsigned int __popcnt(unsigned int Value);
+unsigned long long __popcnt64(unsigned long long Value);
+/* `_BitScanForward` writes the index **only when the mask is nonzero** and returns whether it did, so
+ * a caller that ignores the return value reads an unwritten index - which is the SDK's semantics and
+ * why the zero case cannot be an instruction alone. */
+unsigned char _BitScanForward(unsigned long *Index, unsigned long Mask);
+unsigned char _BitScanReverse(unsigned long *Index, unsigned long Mask);
+unsigned char _BitScanForward64(unsigned long *Index, unsigned long long Mask);
+unsigned char _BitScanReverse64(unsigned long *Index, unsigned long long Mask);
+
 /* The `movs` family, which they use to copy them: `__movsb` is `rep movsb`. */
 void __movsb(unsigned char *Destination, const unsigned char *Source, unsigned long long Count);
 void __movsw(unsigned short *Destination, const unsigned short *Source, unsigned long long Count);
