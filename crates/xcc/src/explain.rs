@@ -8,9 +8,9 @@
 //!
 //! - levels 0 and 1 print Cranelift's own function text, where its virtual registers appear -
 //!   `v3 = iadd v1, v2` is the answer to "which registers were used";
-//! - level 2 prints this back end's machine operations, each under the line that asked for it. Its
-//!   registers are real and its allocation is linear scan, so a virtual register would be a fiction;
-//!   what a reader can use is the operation and where it came from.
+//! - level 2 prints this back end's machine operations, each under the line that asked for it. They
+//!   still name the `VReg`s the lowering made - allocation comes after - so what level 2 adds is not
+//!   a register name but a **line per operation**, which Cranelift's text cannot give.
 //!
 //! The two are not paired line by line, and that is honest: one C instruction becomes zero, one or
 //! several machine instructions (a constant folds away, a call becomes a load and a call), and

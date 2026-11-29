@@ -662,46 +662,19 @@ pub(crate) struct MachineFunction {
     pub blocks: Vec<MachineBlock>,
 }
 
-/// **`--explain` for this back end**: the machine operations it made, each under the source line it
-/// came from - and, before them, the `cir` instructions the front end wrote, which is the other half
-/// `explain::render` prints.
+/// Lower a whole translation unit to a COFF object, or say what is not lowered - and, when asked,
+/// the listing `--explain` prints.
 ///
-/// It is deliberately *not* Cranelift's listing dressed differently: there are no virtual registers
-/// here, because this back end allocates real ones, so what a reader gets is the operations in
-/// program order with the line that asked for each. `MachineBlock::spans` is already one span per
-/// operation - the line table and this listing are the same fact read two ways - which is why the
-/// two cannot disagree about which line an instruction belongs to.
-pub(crate) fn explain(
-    module: &crate::cir::Module,
-    names: &crate::intern::Interner,
-) -> Result<Vec<crate::back::Explained>, NotYet> {
-    let functions = lower::lower(module, names)?;
-    let mut explained = Vec::new();
-    for (index, function) in functions.iter().enumerate() {
-        let mut machine = Vec::new();
-        for block in &function.blocks {
-            for (op, span) in block.ops.iter().zip(&block.spans) {
-                machine.push((*span, format!("{op:?}")));
-            }
-        }
-        explained.push(crate::back::Explained {
-            name: function.name.clone(),
-            // The CIR the front end wrote, from the module rather than from the machine code: what
-            // the source said is the same fact for both back ends, and the renderer prints it first.
-            cir: crate::back::cir_listing(&module.types, &module.funcs[index], names),
-            machine,
-            listing: String::new(),
-        });
-    }
-    Ok(explained)
-}
-
-/// Lower a whole translation unit to a COFF object, or say what is not lowered.
+/// The listing is a **by-product of the same lowering**, not a second compile: one pass over
+/// `module.funcs` produces both, so asking to be shown what the compiler made cannot make it work
+/// twice, and the two cannot disagree about a function.
 pub(crate) fn object(
     module: &crate::cir::Module,
     names: &crate::intern::Interner,
-) -> Result<Vec<u8>, NotYet> {
-    Ok(coff::write_image(&image(module, names)?))
+    explain: bool,
+) -> Result<(Vec<u8>, Vec<crate::back::Explained>), NotYet> {
+    let (image, explained) = assemble(module, names, explain)?;
+    Ok((coff::write_image(&image), explained))
 }
 
 /// The same lowering, stopping at the image: a *linker* needs the sections, their symbols and their
@@ -710,9 +683,55 @@ pub(crate) fn image(
     module: &crate::cir::Module,
     names: &crate::intern::Interner,
 ) -> Result<coff::Image, NotYet> {
+    Ok(assemble(module, names, false)?.0)
+}
+
+fn assemble(
+    module: &crate::cir::Module,
+    names: &crate::intern::Interner,
+    explain: bool,
+) -> Result<(coff::Image, Vec<crate::back::Explained>), NotYet> {
     let functions = lower::lower(module, names)?;
+    let explained = if explain {
+        explain_listing(module, &functions, names)
+    } else {
+        Vec::new()
+    };
     let data = data_section(module)?;
-    Ok(coff::assemble(&functions, data))
+    Ok((coff::assemble(&functions, data), explained))
+}
+
+/// **What this back end made of each function**, for `--explain`: every machine operation, in
+/// program order, with the span of the source that asked for it.
+///
+/// The operations here still name their `VReg`s - allocation to physical registers happens after
+/// this, in `regalloc` - so this is the lowering's own view, not the encoder's. What it has that
+/// Cranelift's listing does not is **a span per operation**: `MachineBlock::spans` is the same array
+/// the line table is built from, which is why the numbered lines beside the operations cannot
+/// disagree with a backtrace.
+///
+/// `functions` and `module.funcs` are the same functions in the same order, which is what lets the
+/// `cir` half be read off the module rather than being carried through the lowering.
+fn explain_listing(
+    module: &crate::cir::Module,
+    functions: &[MachineFunction],
+    names: &crate::intern::Interner,
+) -> Vec<crate::back::Explained> {
+    functions
+        .iter()
+        .zip(&module.funcs)
+        .map(|(function, func)| crate::back::Explained {
+            name: function.name.clone(),
+            cir: crate::back::cir_listing(&module.types, func, names),
+            machine: function
+                .blocks
+                .iter()
+                .flat_map(|block| block.ops.iter().zip(&block.spans))
+                .map(|(op, span)| (*span, format!("{op:?}")))
+                .collect(),
+            listing: String::new(),
+        })
+        .collect()
 }
 
 /// The objects in the data section: their bytes, laid out in the order the module holds them, each

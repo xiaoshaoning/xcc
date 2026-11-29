@@ -83,7 +83,8 @@ pub struct Explained {
     pub cir: Vec<(Span, String)>,
     /// Level 2: this back end's operations, each with the span of the source that asked for it - the
     /// same `(span, text)` shape `cir` uses, so the renderer resolves both to lines the same way.
-    /// Its registers are *real*, so there is no virtual register to show and no need for one.
+    /// The operations still name the `VReg`s the lowering made; physical registers are chosen later,
+    /// so what this adds over `cir` is not a register name but a line beside each operation.
     pub machine: Vec<(Span, String)>,
     /// Levels 0 and 1: Cranelift's own function text. It carries no per-line spans, which is why it
     /// is a string rather than a list - two shapes because there are two different facts.
@@ -371,13 +372,7 @@ pub fn object(
         // the default: a user asking what their program compiled to was told to ask for a level they
         // did not choose. What it prints is this back end's own operations with their spans - not
         // Cranelift's virtual registers, which would be a fiction here.
-        let explained = if explain {
-            x64::explain(module, names)
-                .map_err(|gap| LoweringError::not_lowered(format!("{gap}"), gap.span))?
-        } else {
-            Vec::new()
-        };
-        let bytes = x64::object(module, names)
+        let (bytes, explained) = x64::object(module, names, explain)
             .map_err(|gap| LoweringError::not_lowered(format!("{gap}"), gap.span))?;
         return Ok(Lowered { bytes, explained });
     }

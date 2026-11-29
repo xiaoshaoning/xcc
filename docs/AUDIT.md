@@ -786,6 +786,31 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M142 - 2026-11-28 - the listing that compiled the program twice, and the comment that named the wrong difference
+
+Review of the `--explain` commit, and it had two defects - one in the code and one in the prose I wrote about it.
+
+**It lowered the module twice.** `x64::explain` called `lower::lower`, then `x64::object` called it again: showing a user
+what the compiler made of their program made it work through the program twice, which on the sqlite amalgamation is eight
+seconds apiece. The listing is now a **by-product of the same lowering** - `assemble(module, names, explain)` lowers once
+and both outputs come out of it - so a request to be shown the work cannot double it. (`--explain` 8.3 s against `-c`
+9.5 s on 9.6 MB of source; the shapes are close enough that the timing says little, but the single `lower::lower` call
+does.)
+
+**And the comment claimed a difference that is not there.** I wrote that this listing has "no virtual registers, because
+this back end allocates real ones" - and the output is full of `VReg(0)`, `VReg(1)`, because allocation to physical
+registers happens *after* lowering. The difference between the two listings is **spans**: this one has a source span per
+operation, Cranelift's text has none, and that is the whole of what level 2 can show that levels 0 and 1 cannot. Both the
+struct's field comment and the module doc now say that, and the sentence about "a virtual register would be a fiction" is
+gone - it was a fiction of mine.
+
+One more thing the review found: `module.funcs[index]` was correct **by a coincidence of `lower`'s loop shape** (`for func
+in &module.funcs { push(...) }`). It is now a `zip` in one place with the reason written down, so a lowering that ever skips
+a function breaks the pairing visibly instead of printing one function's CIR under another's name.
+
+221 unit, 58 parser, 64 exe, 17 real, 6 invalid, 1 crt, 37 CLI, 5 hostile, 6 x64, 4 bcc20-sys; differential 417 ran / 0
+mismatched; fmt and clippy clean.
+
 ### M141 - 2026-11-28 - the mode that told you to change level
 
 `--explain` refused `--opt-level=2`, and level 2 has been the default since 0.1.12 - so the mode was **unusable out of the
