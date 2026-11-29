@@ -786,6 +786,25 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M131 - 2026-11-25 - the measurement that lived in the wrong file
+
+Review of the `Option` fix and the 0.1.12 bump. The code was right; **where its evidence lives** was not.
+
+The VLA-stride decision - *don't build it, demand is zero* - was recorded in `docs/AUDIT.md`, which is a chronological log, and
+the refusal itself is documented in `docs/C99-SUPPORT.md`, which is the page a reader consults to find out what this compiler
+does not do. The page said only "refused by name, because its stride is a value and a stride lives in a type" - a *reason*,
+with no statement of what it costs, so the next person reading it has no way to tell "we chose not to" from "we have not got
+to it" and would likely build it for completeness' sake.
+
+The row now carries the measurement next to the refusal: **zero** firings over 466 corpus programs, the two apparent fixture
+matches named (a comment, and an array whose dimensions are `#define`d), and what supporting it would actually need. A
+decision recorded a year from its evidence is a decision that gets re-litigated.
+
+**And 0.1.12 restates its numbers where a reader can check them**: `.text` 74 692 over 446 programs, 3.113x, 445 agreeing -
+each printed by the gate on every run, so a claim that drifts is one run away from being seen.
+
+219 unit, 58 parser, 61 exe, 15 real, 6 invalid, 1 crt, 37 CLI, 5 hostile, 6 x64; fmt and clippy clean.
+
 ### M130 - 2026-11-25 - the two states an empty vector cannot tell apart
 
 Review of the runtime-choice commit. One finding, small and real.
