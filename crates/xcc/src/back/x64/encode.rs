@@ -1116,6 +1116,20 @@ impl Encoder<'_> {
         // unlike `binary` there is no scratch case.
         let left = self.read(left);
         let target = self.destination(dst);
+        // **Adding, subtracting, or-ing or x-oring zero is a copy, and the copy is already made.**
+        // 136 bytes over 155 corpus programs, every one of them `mov %r8,%r9; add $0x0,%r9`. It is
+        // safe to leave the flags alone because nothing here reads them across an operation: a
+        // comparison computes its answer inside its own encoding, and a branch compares and jumps in
+        // one op. That was true before this change - the instructions were simply pointless.
+        if value == 0 && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor) {
+            if target != left {
+                self.mov_reg(target, left);
+            }
+            self.canonicalise(target, size, signed);
+            self.write(dst, target);
+            self.release();
+            return;
+        }
         if target != left {
             self.mov_reg(target, left);
         }

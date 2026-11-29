@@ -786,6 +786,36 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M126 - 2026-11-25 - the measurement that was wrong in three rows of four
+
+The code-size arc's first step was going to be three encoder no-ops - `mov r,r`, `lea 0x0`, `arith $0` - worth "3.9%" by my
+first count. **Looking at the instructions instead of the sizes took three of those rows away**, and each for a different
+reason:
+
+| what I counted | what it is | verdict |
+|---|---|---|
+| 37 bytes of "self-moves" | `mov %eax,%eax` - a **zero-extension**: `mov r32,r32` clears the top half, which is exactly what an `int` promoted to `uint64` needs | required, not waste |
+| 268 bytes of `lea 0x0(..)` | `lea 0x0(%rip),%r8` - a **symbol address with a relocation**, 7 bytes and the smallest form for it | not waste |
+| 21 bytes of "64-bit self-moves" | my regex `%(r[a-z0-9]+),%` matched `%r8d,%r8d` as well | the same row as the first |
+| 136 bytes of `arith $0` | `mov %r8,%r9; add $0x0,%r9` - pointer arithmetic by zero | **real** |
+
+The reminder is the one this project keeps paying for: a **classifier** is a measurement too, and a regex over disassembly is
+a classifier. `mov_reg` already skipped `to == from`, which is what made the first row suspicious enough to look at.
+
+**The one real fix**, in `binary_immediate`: adding, subtracting, or-ing or x-oring zero is a copy, and the copy is already
+made. 136 bytes over 155 corpus programs, and it is safe to leave the flags alone because nothing here reads them across an
+operation - a comparison computes its answer inside its own encoding, and a branch compares and jumps in one op.
+
+**Measured after**: 65 114 -> 64 978 object bytes over the same 155 programs (-136, exactly what was counted), `.text`
+**75 396 -> 74 692** over the 446-program corpus with 445 still agreeing and 0 wrong, and the ratio **3.149x -> 3.113x**.
+
+**And the conclusion that matters**: with the misclassifications removed, every *local* opportunity in this back end totals
+about **1%**. The 20% is `mov reg,reg` - 767 of 3 086 instructions - which no peephole can see, because the copies are live
+across other instructions. That is **coalescing** in `regalloc.rs`, and it is the next thing to measure: how many of those 767
+copies a greedy merge of `mov`-linked virtual registers can remove without lengthening a live range.
+
+219 unit, 58 parser, 61 exe, 36 CLI, 6 x64; fmt and clippy clean.
+
 ### M125 - 2026-11-25 - the gate I broke and did not run, and the sentence about the gate
 
 Review of the README-numbers commit. Three findings, and the first is about the commit's own process.
