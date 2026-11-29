@@ -87,14 +87,33 @@ pub fn windows_sdk_directories() -> Vec<PathBuf> {
             add(version.join("include"));
         }
     }
+    for directory in windows_kits_directories() {
+        add(directory);
+    }
+    directories
+}
+
+/// The Windows Kits' three directories, newest version first, and **nothing else** - no toolset.
+///
+/// Separate from [`windows_sdk_directories`] because the two answer different questions, and the
+/// difference is the one thing this machine and CI do not share: a machine with Visual Studio reads
+/// Microsoft's `vcruntime.h` and never sees this compiler's fallback, while a machine without one
+/// reads the fallback for every SDK header. Asking for the Kits alone makes the fallback path a test
+/// on *both* - which is what `a_fallback_header_carries_the_sdk_without_a_toolset` does.
+pub fn windows_kits_directories() -> Vec<PathBuf> {
+    let mut directories: Vec<PathBuf> = Vec::new();
     let kits = PathBuf::from("C:/Program Files (x86)/Windows Kits/10/Include");
-    if let Ok(entries) = std::fs::read_dir(&kits) {
-        let mut versions: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-        versions.sort();
-        versions.reverse();
-        for version in versions {
-            for part in ["ucrt", "shared", "um"] {
-                add(version.join(part));
+    let Ok(entries) = std::fs::read_dir(&kits) else {
+        return directories;
+    };
+    let mut versions: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    versions.sort();
+    versions.reverse();
+    for version in versions {
+        for part in ["ucrt", "shared", "um"] {
+            let path = version.join(part);
+            if path.is_dir() && !directories.contains(&path) {
+                directories.push(path);
             }
         }
     }

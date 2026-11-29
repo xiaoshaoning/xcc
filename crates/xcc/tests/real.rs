@@ -774,6 +774,55 @@ int main(void) { return 0; }
 /// and a chain that CI - which has no mingw - never sees the same way. It compiled here and failed
 /// there, on `<vcruntime_startup.h>`. Asking for the SDK alone is what makes a run on this machine
 /// the same measurement as a run on any other.
+/// **The fallback headers carry the SDK on a machine with no toolset** — asked for explicitly.
+///
+/// This machine has the Kits and an empty `Microsoft Visual Studio/2022`, so every SDK header read
+/// here goes through this compiler's own `vcruntime.h` and `vcruntime_startup.h`; CI has the toolset
+/// and reads Microsoft's. That is a good split - each machine witnesses one branch - but it left the
+/// fallback untested on any machine that *has* a toolset, which is to say on CI and on any developer
+/// who installs one. The test asks for the Kits' three directories and nothing else, so the fallback
+/// is exercised on both machines and the test means the same thing on each.
+///
+/// It also pins the two facts that took CI a red run to find: `_CRT_PACKING` (a pragma's argument)
+/// and `vcruntime_startup.h`'s `_crt_argv_mode`, which `<process.h>`'s chain needs.
+#[test]
+#[cfg(target_os = "windows")]
+fn a_fallback_header_carries_the_sdk_without_a_toolset() {
+    let kits = xcc::platform::windows_kits_directories();
+    if !kits.iter().any(|path| path.join("windows.h").is_file()) {
+        eprintln!("no Windows Kits on this machine: the test is skipped");
+        return;
+    }
+    let includes = Box::new(Fixtures(kits));
+    let options = Options {
+        opt_level: 2,
+        budgets: xcc::Budgets::for_a_compiler(),
+        ..Options::default()
+    };
+    let source = "#include <windows.h>
+#include <process.h>
+int main(void) { return 0; }
+";
+    match Compile::with_includes(options, includes).compile("fallback.c", source) {
+        Ok(artifact) => assert!(!artifact.bytes().is_empty(), "the object is empty"),
+        Err(diagnostics) => {
+            let messages: Vec<String> = diagnostics
+                .items()
+                .iter()
+                .map(|d| {
+                    format!(
+                        "{}: {}",
+                        d.file.clone().unwrap_or_else(|| String::from("?")),
+                        d.message
+                    )
+                })
+                .take(6)
+                .collect();
+            panic!("the Kits alone did not compile, so the fallback headers are not enough: {messages:#?}");
+        }
+    }
+}
+
 fn windows_sdk() -> Option<Vec<PathBuf>> {
     let directories = xcc::platform::windows_sdk_directories();
     if !directories

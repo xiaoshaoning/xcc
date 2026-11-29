@@ -786,6 +786,34 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M133 - 2026-11-25 - the fallback path made testable, and the triage that was already a gate
+
+Two steps, and the second is an admission.
+
+**The fallback headers are now tested on both machines.** This machine has the Kits and an empty
+`Microsoft Visual Studio/2022` - no `vcruntime.h` anywhere - so every SDK header read here goes through this compiler's own
+`vcruntime.h` and `vcruntime_startup.h`, while CI reads Microsoft's. Each machine witnessed one branch, which sounds balanced
+and is not: the fallback was **untested on any machine with a toolset**, so a developer who installed one, or CI, could break
+it unnoticed. `platform::windows_kits_directories()` answers "the Kits alone" and
+`a_fallback_header_carries_the_sdk_without_a_toolset` compiles `#include <windows.h>` *and* `<process.h>` against exactly
+that. Checked by mutation: deleting `_crt_argv_mode` from the fallback makes it fail with
+`corecrt_startup.h: expected ) after the parameters` - the shape CI found once, now reproducible in four seconds.
+
+**And the refusal triage I proposed was already a gate.** I ran the 19 refused corpus programs past `clang -fsyntax-only`
+and found **all 19 refused there too** - the array assignments, the Borland `word`, the MATLAB `mex.h`, the `&` of an rvalue.
+That is a clean answer, and it took ten minutes to produce a number `tests/x64.rs` prints on every run:
+
+```
+refusal oracle: 19 refused, 0 of them only here
+```
+
+The gate has done this triage all along. I read the line above it ("445 agreed, 20 refused") and stopped - **the count I
+quoted twice as if it were a risk was already qualified by the next line in the same output**. The lesson is not "write the
+gate"; it is "read the gate's output to the end", and it is the same failure as the code-size arc where three of four
+classifier rows were wrong: the measurement was there, and I read a summary of it.
+
+219 unit, **17 real** (+1: the fallback), 37 CLI; fmt and clippy clean.
+
 ### M132 - 2026-11-25 - the thirteenth fixture, and the three names it found before it ran
 
 `bzip2` 1.0.8, unmodified, six sources: BWT + Huffman, ~5 200 lines, vendored under `tests/fixtures/bzip2` with its `LICENSE`.
