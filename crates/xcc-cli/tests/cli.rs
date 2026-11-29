@@ -445,16 +445,24 @@ fn the_search_directories_are_printed_in_the_order_they_are_searched() {
         .nth(1)
         .expect("the SDK's own search is named");
     let sdk = &sdk[..sdk.find("\n\n").expect("the section ends")];
-    // The toolset before the Kits, and the reason is not cosmetic: see `platform.rs`.
-    let toolset = sdk
-        .find("Microsoft Visual Studio")
-        .expect("the toolset is listed");
-    let kits = sdk.find("Windows Kits").expect("the Kits are listed");
-    assert!(
-        toolset < kits,
-        "the SDK search must ask the toolset before the Kits:
-{sdk}"
-    );
+    // The Kits are on every machine that has an SDK at all, so that half holds everywhere.
+    let kits = sdk
+        .find("Windows Kits")
+        .unwrap_or_else(|| panic!("the Kits are not listed in:\n{sdk}"));
+    // **A toolset is not on every machine, and this test used to insist it was** - which failed CI,
+    // and failing was right: the runner finds no toolset, so the *order* claim is asserted only where
+    // it can be, and the absence prints the section. "Which branch did CI exercise" is the question
+    // `M145` got wrong, and the answer belongs in a log rather than in a guess.
+    match sdk.find("Microsoft Visual Studio") {
+        Some(toolset) => assert!(
+            toolset < kits,
+            "the SDK search must ask the toolset before the Kits:\n{sdk}"
+        ),
+        None => eprintln!(
+            "no Visual Studio toolset is in the SDK search on this machine, so the fallback headers \
+             are what carry the SDK here - the section was:\n{sdk}"
+        ),
+    }
 
     // This compiler's shipped copies are named, because "which `vcruntime.h` did it read" is a
     // question about them.
