@@ -662,6 +662,40 @@ pub(crate) struct MachineFunction {
     pub blocks: Vec<MachineBlock>,
 }
 
+/// **`--explain` for this back end**: the machine operations it made, each under the source line it
+/// came from - and, before them, the `cir` instructions the front end wrote, which is the other half
+/// `explain::render` prints.
+///
+/// It is deliberately *not* Cranelift's listing dressed differently: there are no virtual registers
+/// here, because this back end allocates real ones, so what a reader gets is the operations in
+/// program order with the line that asked for each. `MachineBlock::spans` is already one span per
+/// operation - the line table and this listing are the same fact read two ways - which is why the
+/// two cannot disagree about which line an instruction belongs to.
+pub(crate) fn explain(
+    module: &crate::cir::Module,
+    names: &crate::intern::Interner,
+) -> Result<Vec<crate::back::Explained>, NotYet> {
+    let functions = lower::lower(module, names)?;
+    let mut explained = Vec::new();
+    for (index, function) in functions.iter().enumerate() {
+        let mut machine = Vec::new();
+        for block in &function.blocks {
+            for (op, span) in block.ops.iter().zip(&block.spans) {
+                machine.push((*span, format!("{op:?}")));
+            }
+        }
+        explained.push(crate::back::Explained {
+            name: function.name.clone(),
+            // The CIR the front end wrote, from the module rather than from the machine code: what
+            // the source said is the same fact for both back ends, and the renderer prints it first.
+            cir: crate::back::cir_listing(&module.types, &module.funcs[index], names),
+            machine,
+            listing: String::new(),
+        });
+    }
+    Ok(explained)
+}
+
 /// Lower a whole translation unit to a COFF object, or say what is not lowered.
 pub(crate) fn object(
     module: &crate::cir::Module,

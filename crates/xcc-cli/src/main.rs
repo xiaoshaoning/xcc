@@ -36,8 +36,10 @@ struct Args {
     /// Say what each function became, and write no object.
     ///
     /// Every C-level instruction under the source line it came from - promotions, decays and
-    /// conversions included, since they are instructions - and then the Cranelift function,
-    /// which is where the virtual registers appear.
+    /// conversions included, since they are instructions - and then what the back end made of it:
+    /// Cranelift's own function text at levels 0 and 1, which is where its virtual registers appear,
+    /// and at level 2 this compiler's machine operations, each under its own line. Level 2 used to
+    /// refuse this mode, which made it unusable once level 2 became the default.
     #[arg(long = "explain")]
     explain: bool,
 

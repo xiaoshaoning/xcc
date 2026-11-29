@@ -81,9 +81,36 @@ pub struct Explained {
     pub name: String,
     /// Its C-level instructions in program order, each with the source span it came from.
     pub cir: Vec<(Span, String)>,
-    /// The Cranelift function after lowering, which is where the virtual registers the back end
-    /// chose are visible: `v3 = iadd v1, v2`.
-    pub clif: String,
+    /// Level 2: this back end's operations, each with the span of the source that asked for it - the
+    /// same `(span, text)` shape `cir` uses, so the renderer resolves both to lines the same way.
+    /// Its registers are *real*, so there is no virtual register to show and no need for one.
+    pub machine: Vec<(Span, String)>,
+    /// Levels 0 and 1: Cranelift's own function text. It carries no per-line spans, which is why it
+    /// is a string rather than a list - two shapes because there are two different facts.
+    pub listing: String,
+}
+
+/// The `cir` instructions of one function, each with the span it came from - the first half of every
+/// explanation, whichever back end made the second half.
+///
+/// One function because two callers need it: the Cranelift lowering builds it while it lowers, and
+/// this back end's `--explain` builds it from the module. Two copies of `inst.span()` and
+/// `dump::instruction` would drift the moment a variant's span moved.
+pub(super) fn cir_listing(
+    types: &crate::types::Types,
+    func: &Func,
+    names: &crate::intern::Interner,
+) -> Vec<(Span, String)> {
+    func.blocks
+        .iter()
+        .flat_map(|block| block.insts.iter())
+        .map(|inst| {
+            (
+                inst.span(),
+                crate::cir::dump::instruction(types, names, func, inst),
+            )
+        })
+        .collect()
 }
 
 /// Every block, each after the blocks that dominate it: preorder of the dominator tree, then any
@@ -339,23 +366,20 @@ pub fn object(
     // Level 2 is this compiler's own back end (ADR-008): Cranelift is not in the path at all, so a
     // number that says "the compiler's own code" cannot quietly mean somebody else's.
     if opt_level >= 2 {
-        // The explanation is Cranelift's own listing - its functions, its virtual registers - and
-        // this back end has no such listing yet. It used to return an *empty* one, so `--explain`
-        // printed nothing and exited 0: a mode that silently does nothing is worse than one that
-        // says it cannot.
-        if explain {
-            return Err(LoweringError::not_lowered(
-                "`--explain` at `--opt-level=2`: the explanation is Cranelift's listing of what it built, and this compiler's own back end does not write one yet - use --opt-level=0"
-                    .into(),
-                crate::diag::Span::at(0),
-            ));
-        }
+        // **`--explain` works here now, and it used to refuse.** The refusal was written when this
+        // back end kept no listing at all, and the mode became unusable the moment level 2 became
+        // the default: a user asking what their program compiled to was told to ask for a level they
+        // did not choose. What it prints is this back end's own operations with their spans - not
+        // Cranelift's virtual registers, which would be a fiction here.
+        let explained = if explain {
+            x64::explain(module, names)
+                .map_err(|gap| LoweringError::not_lowered(format!("{gap}"), gap.span))?
+        } else {
+            Vec::new()
+        };
         let bytes = x64::object(module, names)
             .map_err(|gap| LoweringError::not_lowered(format!("{gap}"), gap.span))?;
-        return Ok(Lowered {
-            bytes,
-            explained: Vec::new(),
-        });
+        return Ok(Lowered { bytes, explained });
     }
     let mut flags = settings::builder();
     // The host's own feature set, so a JIT and an object cannot disagree about what runs.
@@ -795,18 +819,9 @@ impl<M: Module> Lowerer<'_, M> {
         if let Some(explained) = &mut self.explained {
             explained.push(Explained {
                 name: name.clone(),
-                cir: func
-                    .blocks
-                    .iter()
-                    .flat_map(|block| block.insts.iter())
-                    .map(|inst| {
-                        (
-                            inst.span(),
-                            crate::cir::dump::instruction(self.types, self.names, func, inst),
-                        )
-                    })
-                    .collect(),
-                clif: context.func.display().to_string(),
+                cir: cir_listing(self.types, func, self.names),
+                machine: Vec::new(),
+                listing: context.func.display().to_string(),
             });
         }
 

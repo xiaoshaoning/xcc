@@ -786,6 +786,52 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M141 - 2026-11-28 - the mode that told you to change level
+
+`--explain` refused `--opt-level=2`, and level 2 has been the default since 0.1.12 - so the mode was **unusable out of the
+box**, and its advice was to ask for a level the user had not chosen:
+
+```
+xcc --explain prog.c
+error: not lowered at `--opt-level=2`: ... the explanation is Cranelift's listing of what it built,
+       and this compiler's own back end does not write one yet - use --opt-level=0
+```
+
+It writes one now, and the shape of the answer is where the design question was. The two back ends keep **different
+facts**: Cranelift's listing has its own text and no per-line spans, while this one keeps `spans` parallel to each block's
+`ops` - the same array the line table is built from. So `Explained` grew a second shape and stopped pretending one covered
+both:
+
+```rust
+pub machine: Vec<(Span, String)>,   // level 2: one operation, and the line that asked for it
+pub listing: String,                // levels 0 and 1: Cranelift's own text, no spans to give
+```
+
+The `cir` half - what the C said - is now built by one function for both (`cir_listing`), because it was written twice: the
+Cranelift lowering built it while lowering, and this back end builds it from the module. Two copies of `inst.span()` and
+`dump::instruction` drift the moment a variant's span moves.
+
+What it prints at level 2:
+
+```
+function main
+     5 |     printf("%d
+", a + b);
+       |   v10 = call int v4(v6, v9)          <- what the C said
+  lowered:
+     5 |     printf("%d
+", a + b);
+       |   Call { dst: Some(VReg(2)), name: "printf", args: [...], variadic: true }
+     6 |     return 0;
+       |   Const { dst: VReg(3), value: 0 }
+```
+
+And the field it used to be called `clif` is `machine` with `listing` beside it, because a name that mentions one back end
+in a struct both back ends fill is a name that lies half the time.
+
+221 unit, 58 parser, 64 exe, 17 real, 6 invalid, 1 crt, 37 CLI, 5 hostile, 6 x64; differential 417 ran / 0 mismatched; fmt and
+clippy clean.
+
 ### M140 - 2026-11-28 - the paren that ends it, and the edit that cut more than it meant to
 
 Review of the `__pragma` commit. Two things: a diagnostic that named the wrong mistake, and a scripted edit of mine that took

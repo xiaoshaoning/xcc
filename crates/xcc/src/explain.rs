@@ -3,8 +3,14 @@
 //! Two views of the same function, in the order the compiler made them. First the `cir`
 //! instructions - what the C said, after the promotions, decays and conversions that C's rules
 //! imply - each under the source line it came from, so an instruction whose reason is not obvious
-//! can be read next to the expression that asked for it. Then the Cranelift function, where the
-//! virtual registers appear: `v3 = iadd v1, v2` is the answer to "which registers were used".
+//! can be read next to the expression that asked for it. Then what the back end made of it, and
+//! *that* half differs by level, because the two back ends keep different facts:
+//!
+//! - levels 0 and 1 print Cranelift's own function text, where its virtual registers appear -
+//!   `v3 = iadd v1, v2` is the answer to "which registers were used";
+//! - level 2 prints this back end's machine operations, each under the line that asked for it. Its
+//!   registers are real and its allocation is linear scan, so a virtual register would be a fiction;
+//!   what a reader can use is the operation and where it came from.
 //!
 //! The two are not paired line by line, and that is honest: one C instruction becomes zero, one or
 //! several machine instructions (a constant folds away, a call becomes a load and a call), and
@@ -41,9 +47,31 @@ pub(crate) fn render(explained: &[Explained], files: &[SourceFile]) -> String {
             }
             let _ = writeln!(out, "       |   {instruction}");
         }
-        let _ = writeln!(out, "  cranelift:");
-        for line in function.clif.lines() {
-            let _ = writeln!(out, "    {line}");
+        // **The operations this compiler emitted, under the same lines.** Level 2 keeps one span per
+        // operation, so this half resolves exactly as the `cir` half does - the line table and this
+        // listing are the same fact read two ways.
+        if !function.machine.is_empty() {
+            let _ = writeln!(out, "  lowered:");
+            let mut shown: Option<u32> = None;
+            for (span, operation) in &function.machine {
+                if let Some(line) = line_of(*span, files) {
+                    if shown != Some(line) {
+                        if let Some(text) = files.first().and_then(|file| file.line(line)) {
+                            let _ = writeln!(out, "{line:>6} | {text}");
+                        }
+                        shown = Some(line);
+                    }
+                }
+                let _ = writeln!(out, "       |   {operation}");
+            }
+        }
+        // **Cranelift's own text at levels 0 and 1**, which is a listing without per-line spans: it
+        // says which registers it chose, and there is no line to put a register next to.
+        if !function.listing.is_empty() {
+            let _ = writeln!(out, "  cranelift:");
+            for line in function.listing.lines() {
+                let _ = writeln!(out, "    {line}");
+            }
         }
     }
     out
@@ -79,6 +107,31 @@ mod tests {
         compiler
             .explain("t.c", source)
             .expect("the explanation of a program that compiles")
+    }
+
+    /// **Level 2 explains too**, and says `lowered:` rather than `cranelift:` - a mode that refused
+    /// the default level was unusable, and one that printed the wrong back end's name would be
+    /// worse. The operations come with the line that asked for each, because that back end keeps one
+    /// span per operation.
+    #[test]
+    fn the_other_back_end_is_explained_with_its_own_name() {
+        let options = Options {
+            opt_level: 2,
+            ..Options::default()
+        };
+        let mut compiler = crate::compile::Compile::new(options);
+        let text = compiler
+            .explain(
+                "t.c",
+                "int main(void) { int a = 2; int b = 3; return a + b; }",
+            )
+            .expect("level 2 explains its own code");
+        assert!(text.contains("lowered:"), "{text}");
+        assert!(
+            !text.contains("cranelift:"),
+            "the wrong back end is named: {text}"
+        );
+        assert!(text.contains("1 | int main(void)"), "{text}");
     }
 
     #[test]
