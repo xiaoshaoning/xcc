@@ -786,6 +786,26 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M130 - 2026-11-25 - the two states an empty vector cannot tell apart
+
+Review of the runtime-choice commit. One finding, small and real.
+
+`load_one(library)` returned a `Vec`, and `load()` used it as
+`LIBRARIES.iter().find(|library| !load_one(library).is_empty())` - so **"did not load" and "loaded but exports none of these
+names" became the same answer**, and a library in the second state was skipped as if it were absent. That contradicts the
+documents on both sides of it: `load`'s own comment says "the first that **loads**", and `crt.rs`'s warning about one C
+runtime per process is about a library that loads.
+
+`load_one` returns `Option<Vec<..>>` now - `None` is "did not load" and `Some(empty)` is "loaded, exports none" - and `load`
+is `find_map(...).unwrap_or_default()`. `pick` unwraps per attempt, which is right: it is asking about coverage, and a library
+that will not load covers nothing.
+
+Nothing about today's behaviour changes (both runtimes load on every machine this has run on), which is exactly why the
+`Vec`-shaped version survived its author: **the bug is in the shape of the return type, not in a path anything has taken.**
+Two states, two shapes; an empty vector is one shape.
+
+219 unit, 37 CLI, 61 exe, 1 crt; fmt and clippy clean.
+
 ### M129 - 2026-11-25 - the demand that was zero, and the runtime the program chooses
 
 The VLA stride was next. **The demand measurement said not to build it**: over 466 corpus programs, the refusal

@@ -592,13 +592,15 @@ mod platform {
         for library in LIBRARIES {
             let covered = wanted.iter().filter(|name| exports(library, name)).count();
             if covered == wanted.len() {
-                return load_one(library);
+                return load_one(library).unwrap_or_default();
             }
             if best.is_none_or(|(most, _)| covered > most) {
                 best = Some((covered, library));
             }
         }
-        best.map_or_else(Vec::new, |(_, library)| load_one(library))
+        best.map_or_else(Vec::new, |(_, library)| {
+            load_one(library).unwrap_or_default()
+        })
     }
 
     /// Look every name up in **one** C runtime: the first that loads, and only it.
@@ -611,14 +613,17 @@ mod platform {
     /// name the chosen library does not export is simply absent - `--run` then says it cannot call
     /// it, which is true.
     pub(super) fn load() -> Vec<(&'static str, *const u8)> {
+        // **The first that loads**, which `Option` says and an empty `Vec` cannot: a library that
+        // loads and exports none of these names is still the runtime, and treating it as absent would
+        // quietly move to the next one. Two states, two shapes.
         LIBRARIES
             .iter()
-            .find(|library| !load_one(library).is_empty())
-            .map_or_else(Vec::new, |library| load_one(library))
+            .find_map(|library| load_one(library))
+            .unwrap_or_default()
     }
 
-    /// Every `C_RUNTIME` name one library exports, or nothing when it does not load.
-    pub(super) fn load_one(library: &'static str) -> Vec<(&'static str, *const u8)> {
+    /// Every `C_RUNTIME` name one library exports, or `None` when it does not load at all.
+    pub(super) fn load_one(library: &'static str) -> Option<Vec<(&'static str, *const u8)>> {
         // SAFETY: the process's own runtime, and names it exports. The libraries are never freed:
         // the JIT that uses these addresses lives as long as the process cares to, and a
         // `FreeLibrary` while a compiled function held one would be the bug worth avoiding.
@@ -630,7 +635,7 @@ mod platform {
             let requested = CString::new(library).expect("a library name without a NUL");
             let module = LoadLibraryA(requested.as_ptr().cast());
             if module.is_null() {
-                return Vec::new();
+                return None;
             }
             let mut found = Vec::new();
             for symbol in C_RUNTIME {
@@ -640,7 +645,7 @@ mod platform {
                     found.push((*symbol, address));
                 }
             }
-            found
+            Some(found)
         }
     }
 }
