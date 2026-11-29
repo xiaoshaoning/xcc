@@ -786,6 +786,42 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M132 - 2026-11-25 - the thirteenth fixture, and the three names it found before it ran
+
+`bzip2` 1.0.8, unmodified, six sources: BWT + Huffman, ~5 200 lines, vendored under `tests/fixtures/bzip2` with its `LICENSE`.
+The assertion is the strictest kind - **a fingerprint of every compressed byte**, not of the decompressed output, which a
+matching round trip would satisfy even with a broken encoder:
+
+```
+compress status 0
+in 6000 out 741 hash 088a34aa
+decompress status 0 same 1
+runs status 0 0 out 45 hash 61020bc8 same 1
+```
+
+Two buffers, because they take different paths: a mixed one where the block sort has something to sort, and six thousand of
+the same byte, where the run-length stage carries everything and a misplaced run boundary shows up.
+
+**It found three gaps before it ran**, all the same shape - a POSIX name whose Microsoft twin is what `ucrtbase` exports:
+
+| name | the library has | why nothing declared it |
+|---|---|---|
+| `fdopen` | `_fdopen` | our `<stdio.h>` shadows the SDK's, so no header had it |
+| `fileno` | `_fileno` | the same, found one link error later |
+| `setmode` | `_setmode` | declared by the *SDK's* `<io.h>` - so it needs the rename and **not** an entry in `C_RUNTIME`, which is the list of names *this compiler's* headers declare |
+
+The first two are declarations in `<stdio.h>` plus entries in `RENAMED_IN_THE_LIBRARY`; the third is only the rename, and the
+`C_RUNTIME` list's own test is what said so ("the runtime list has names nothing declares"). Three names, three different
+answers about *where* each belongs - which is the fixture doing what it is for, on its first build.
+
+**And one portability fact the fixture surfaced**: `<ucrt/fcntl.h>` defines `O_BINARY` only
+`if (!defined _CRT_DECLARE_NONSTDC_NAMES && !__STDC__)`. C99 requires `__STDC__`, so a conforming compiler sees `_O_BINARY`
+alone, while MSVC - which does not define `__STDC__` outside `/Za` - sees both. `bzlib.c`'s `SET_BINARY_MODE` calls
+`setmode(fileno(f), O_BINARY)`, so the fixture passes `-D_CRT_DECLARE_NONSTDC_NAMES=1`: the SDK's own switch, not a patch to
+the library.
+
+216 unit, 58 parser, 61 exe, **16 real** (+1), 6 invalid, 1 crt, 37 CLI, 5 hostile, 6 x64; fmt and clippy clean.
+
 ### M131 - 2026-11-25 - the measurement that lived in the wrong file
 
 Review of the `Option` fix and the 0.1.12 bump. The code was right; **where its evidence lives** was not.

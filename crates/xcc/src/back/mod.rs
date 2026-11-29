@@ -287,6 +287,17 @@ const RENAMED_IN_THE_LIBRARY: &[(&str, &str)] = &[
     // It takes the environment *and* the frame to unwind to - `setjmp.h` passes both, and the
     // measurement behind that is in its comment.
     ("_setjmp", "__intrinsic_setjmp"),
+    // `fdopen` is POSIX and the library has only the Microsoft spelling. Found by the bzip2 fixture,
+    // whose `bzlib.c` calls it: the declaration was the first half (our `<stdio.h>` shadows the
+    // SDK's, so nothing else declared it) and this is the second.
+    ("fdopen", "_fdopen"),
+    ("fileno", "_fileno"),
+    // And the third of the same family, found by the same fixture one name later: `bzlib.c` calls
+    // `setmode(fileno(file), O_BINARY)` to keep a supplied stream out of text mode. This one is
+    // *declared by the SDK's* `<io.h>` rather than by one of ours - so it is not in `C_RUNTIME`,
+    // which is the list of names this compiler's own headers declare - and the rename is the whole
+    // of what it needs to link.
+    ("setmode", "_setmode"),
 ];
 
 /// What `name` is called in the library it comes from.

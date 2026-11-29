@@ -144,6 +144,8 @@ pub(crate) const C_RUNTIME: &[&str] = &[
     "__acrt_iob_func",
     "clearerr",
     "fclose",
+    "fdopen",
+    "fileno",
     "feof",
     "ferror",
     "fflush",

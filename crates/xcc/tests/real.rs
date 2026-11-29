@@ -626,6 +626,64 @@ fn sqlite_runs_a_query_through_its_windows_layer() {
     assert_eq!(out.replace('\r', ""), "6 one,two,three 3.51.3\n0 -1\n");
 }
 
+/// **`bzip2`: compress, and the compressed bytes are the same ones.**
+///
+/// The strictest kind of fixture: bzip2 is deterministic, so the assertion is a fingerprint of every
+/// compressed byte - not of the decompressed output, which a matching round trip would satisfy even
+/// with a broken encoder. Two buffers, because they exercise different paths: a mixed one where the
+/// block sort has something to sort, and six thousand of the same byte, where the run-length stage
+/// carries everything.
+///
+/// It found three names before it ran: `fdopen`, `fileno` and `setmode` are the POSIX spellings of
+/// functions `ucrtbase` exports as `_fdopen`, `_fileno` and `_setmode`, and `bzlib.c` calls all three.
+/// Our `<stdio.h>` shadows the SDK's, so nothing declared them, and the linker then had no
+/// `_fdopen` to find. That is the fixture doing its job on its first build.
+///
+/// **It needs the SDK**, and for a reason worth knowing: `bzlib.h` includes `<windows.h>` whenever
+/// `_WIN32` is defined - to spell `BZ_API` as `WINAPI` - so the fixture is gated like sqlite's. That
+/// gate is a *compile* of `windows.h`, not a directory listing, so it opens wherever the SDK is
+/// usable, CI included.
+#[test]
+#[cfg(target_os = "windows")]
+fn bzip2_compresses_to_the_same_bytes() {
+    let Some(directories) = windows_sdk() else {
+        return;
+    };
+    let run = run_fixture_with(
+        "bzip2",
+        "bzip2",
+        &[
+            "driver.c",
+            "blocksort.c",
+            "bzlib.c",
+            "compress.c",
+            "crctable.c",
+            "decompress.c",
+            "huffman.c",
+            "randtable.c",
+        ],
+        // **`_CRT_DECLARE_NONSTDC_NAMES` is the SDK's own switch, and it has to be thrown because
+        // this compiler is a standard C one.** `<ucrt/fcntl.h>` defines `O_BINARY` and its siblings
+        // only `if (!defined _CRT_DECLARE_NONSTDC_NAMES && !__STDC__)` - C99 requires `__STDC__`, so
+        // a conforming compiler sees `_O_BINARY` alone, while MSVC (which does not define `__STDC__`
+        // outside `/Za`) sees both. `bzlib.c`'s `SET_BINARY_MODE` calls `setmode(fileno(f), O_BINARY)`.
+        &["_CRT_DECLARE_NONSTDC_NAMES=1"],
+        xcc::CStandard::default(),
+        &directories,
+        &[],
+    );
+    let out = String::from_utf8_lossy(&run.stdout).into_owned();
+    assert_eq!(run.status.code(), Some(0), "{out}");
+    assert_eq!(
+        out.replace('\r', ""),
+        "compress status 0
+in 6000 out 741 hash 088a34aa
+decompress status 0 same 1
+runs status 0 0 out 45 hash 61020bc8 same 1
+"
+    );
+}
+
 /// **`win32`: the SDK's surface used, not included.** Opens a file, writes it, reads it back, asks how
 /// long it is, and asks why a missing one is missing - all through `CreateFileA`/`WriteFile`/
 /// `ReadFile`/`GetFileSizeEx`/`GetLastError`, with `WriteFile` on the standard handle instead of

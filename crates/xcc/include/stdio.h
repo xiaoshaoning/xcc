@@ -91,7 +91,15 @@ void perror(const char *text);
  * into a pointer, which works until the heap is above four gigabytes. Each is a documented
  * Microsoft form of a POSIX function, and each is what `ucrtbase` exports under that name. */
 int _fileno(FILE *stream);
+/* The same pair, the same reason, found one name later by the same fixture: bzip2 asks for both
+   `fileno` and `fdopen`, and the library has `_fileno` and `_fdopen`. */
+int fileno(FILE *stream);
 FILE *_fdopen(int descriptor, const char *mode);
+/* And the POSIX spelling, which is the one C written elsewhere uses: bzip2's `bzlib.c` calls
+ * `fdopen` and nothing declared it. The library exports `_fdopen` and not this name, so the two
+ * spellings meet in `RENAMED_IN_THE_LIBRARY` - where `_setjmp`/`__intrinsic_setjmp` already live -
+ * rather than in a macro here that would have to know a library's naming rules. */
+FILE *fdopen(int descriptor, const char *mode);
 FILE *_popen(const char *command, const char *mode);
 int _pclose(FILE *stream);
 
