@@ -786,6 +786,34 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M125 - 2026-11-25 - the gate I broke and did not run, and the sentence about the gate
+
+Review of the README-numbers commit. Three findings, and the first is about the commit's own process.
+
+**I broke a gate and did not run it.** `tests/x64.rs` has `the_readme_quotes_the_ratchet`, which asserts the README contains
+`"443 of the 464"` - and the commit changed the README to `"445 of the 465 comparable"`. The gate failed immediately when run:
+`the README must quote 443 of the 464 - it claims a different number`. Running x64 after touching the README is not optional,
+and it is the second time in this arc that a test-only-looking change needed the slow suite.
+
+**And the gate it belongs to had a stale number and a hardcoded total.** `PROGRAMS_THAT_AGREED` was `443` while the run
+reports **445** - a ratchet that only checks one direction (`agreed >= N`), so an improvement passes silently and the number
+stays wrong until somebody raises it. The README test then *demanded* the README repeat that stale number and the stale total
+(`of the 464`, where the corpus holds 466 files and 465 are comparable). Both are derived now:
+
+- the ratchet is **445**, which is what the run measures: any drop from today fails;
+- the total is **counted** - `read_dir` over `tests/corpus`, minus `NOT_COMPARABLE` - so "of the 465" cannot drift from the
+  files that exist.
+
+**And my own sentence over-claimed the mechanism**, one commit after writing an audit entry about exactly that:
+
+> the gate is what noticed: it prints its own numbers on every run and **fails when one moves**
+
+It fails when the count *shrinks* and when `.text` passes the ceiling. It does **not** fail when the count improves, and it
+never asserts the ratio - which is why 3.49x could sit in the README while the gate printed 3.149x on every run. The sentence
+now says what the gate does, and says why the ratio is context rather than an assertion.
+
+219 unit, 58 parser, 61 exe, 36 CLI, 5 hostile, 6 x64; fmt and clippy clean.
+
 ### M124 - 2026-11-25 - the comment that said "every one" and the loop that held two
 
 Review of the gap-naming commit. Two findings, both the shape this project keeps meeting: a claim wider than its check.

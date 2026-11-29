@@ -30,7 +30,7 @@ const NOT_COMPARABLE: &[&str] = &["pp_pptr"];
 /// How many corpus programs agreed, through this back end, when the ratchet was last raised - with
 /// Cranelift where it answers and with `clang` where it does not. The 20 the back end still refuses
 /// are named by the run, not by this number.
-const PROGRAMS_THAT_AGREED: usize = 443;
+const PROGRAMS_THAT_AGREED: usize = 445;
 
 /// How many corpus programs this back end compiles and Cranelift refuses, and which are therefore
 /// compared with `clang` instead. A ratchet like the one above, in the other direction: closing an
@@ -900,7 +900,17 @@ fn every_program_refused_here_is_refused_by_clang_too() {
 fn the_readme_quotes_the_ratchet() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
     let readme = std::fs::read_to_string(path).expect("the README is readable");
-    let quoted = format!("{PROGRAMS_THAT_AGREED} of the 464");
+    // **The total is counted, not remembered.** It said "of the 464" while the corpus held 466 files
+    // and 465 of them were comparable, so the sentence a reader checked against was wrong in the one
+    // number nobody recomputed - and this test then demanded the README repeat the wrong number.
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+    let files = std::fs::read_dir(&corpus)
+        .expect("the corpus is readable")
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|kind| kind == "c"))
+        .count();
+    let comparable = files - NOT_COMPARABLE.len();
+    let quoted = format!("{PROGRAMS_THAT_AGREED} of the {comparable} comparable");
     assert!(
         readme.contains(&quoted),
         "the README must quote `{quoted}` - it claims a different number"
