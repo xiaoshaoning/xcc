@@ -15,6 +15,17 @@
 
 #include <stdarg.h>
 
+/* **The packing number belongs here, not in `vcruntime.h`.** It is defined by the *toolset's*
+ * `vadefs.h` (line 14 of MSVC 14.44's copy), and that file is one this bridge shadows - so a machine
+ * with Microsoft's `vcruntime.h` asked this header for `_CRT_PACKING`, got nothing, and every
+ * `#pragma pack(push, _CRT_PACKING)` in `excpt.h` and `safeint.h` expanded to a pragma with no
+ * argument. Found the moment the toolset search learned to look in `Program Files (x86)`: the
+ * *fallback* `vcruntime.h` defines it too, which is why nothing showed it while the toolset was
+ * invisible. */
+#ifndef _CRT_PACKING
+#define _CRT_PACKING 8
+#endif
+
 /* `stdarg.h` above has defined `va_list` and the four macros. The SDK's names for them: */
 #ifndef _VA_LIST_DEFINED
 #define _VA_LIST_DEFINED

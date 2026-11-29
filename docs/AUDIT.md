@@ -786,6 +786,42 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M138 - 2026-11-28 - the toolset that was there all along, and the header that does not compile
+
+The winget install kept failing with exit code 1, and the reason was in the installer's own log, in Chinese:
+
+> Warning: Visual Studio 生成工具 2022 已安装。
+
+*"Visual Studio Build Tools 2022 is already installed."* `vswhere` agreed - `isComplete: true`, instance `b1b65733` - and it
+has been there since before this session. **It is under `Program Files (x86)`**, and the toolset inside it is
+`…\BuildTools\VC\Tools\MSVC.44.35207\include\{vcruntime.h, vcruntime_startup.h}`: present, with the two headers the
+SDK does not ship.
+
+`platform::windows_sdk_directories()` searches **`Program Files` only**, so it never saw it, and every SDK fixture here has
+been compiling against our own fallback while a real toolset sat three directories away. CI is not affected for the right
+reason and by luck: its runner has **Enterprise**, which installs under `Program Files`.
+
+**Adding the second root was tried and reverted, and what it exposed is worth more than the fix**: Microsoft's own
+`vcruntime.h` (14.44) **does not compile with this compiler** -
+
+```
+vcruntime.h:89   expected a type specifier
+vcruntime.h:399  expected `)` after the parameters
+vcruntime.h:111  redefinition of `_CRT_STRINGIZE` is different      (once the chain reaches it via windows.h)
+```
+
+- `_CRT_BEGIN_C_HEADER` is a macro whose body is `__pragma(pack(push, _CRT_PACKING))`, so `__pragma` has to work *inside* a
+  macro expansion - it is not a pragma directive that a line-oriented reader can see;
+- and the redefinitions are the header being read twice with different text, which is the second half of the same story: a
+  macro that carries a pragma changes what the preprocessor sees of the file after it.
+
+A marker in the fallback (`#define _XCC_FALLBACK_VCRUNTIME 1` + `#ifdef` in a probe) proved the fallback was **not** the
+source of those definitions - two definitions of `_CRT_STRINGIZE` with different bodies both came from Microsoft's file. That
+is where the next piece of work is, and it is not a search-path tweak.
+
+So the root stays `Program Files` for now, with the gap and the reason written at the call site, and the `(x86)` root comes
+back the day that header compiles. The suite is unchanged and green: 219 unit, 58 parser, 63 exe, 17 real, 37 CLI.
+
 ### M137 - 2026-11-25 - the agreement, enumerated
 
 The binary-literal bug was found by luck: I happened to try `#if`. A test written from a lucky probe is a test of the lucky

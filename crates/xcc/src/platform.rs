@@ -74,17 +74,29 @@ pub fn windows_sdk_directories() -> Vec<PathBuf> {
     };
     // The C runtime's headers are three directories below the toolset's version, which is a name
     // nobody should have to spell - so the newest toolset that has them wins.
-    let visual_studio = PathBuf::from("C:/Program Files/Microsoft Visual Studio/2022");
-    for edition in ["Community", "Professional", "Enterprise", "BuildTools"] {
-        let toolsets = visual_studio.join(edition).join("VC/Tools/MSVC");
-        let Ok(entries) = std::fs::read_dir(&toolsets) else {
-            continue;
-        };
-        let mut versions: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-        versions.sort();
-        versions.reverse();
-        for version in versions {
-            add(version.join("include"));
+    //
+    // **`Program Files` only, and that is a known gap rather than a choice.** `Build Tools` - the
+    // product `winget` installs, and the one a machine without the full IDE has - installs into
+    // `Program Files (x86)`, so a toolset there is invisible to this search and the fallback
+    // `vcruntime.h` is used instead. Adding the second root was tried and reverted: it exposed that
+    // **Microsoft's own `vcruntime.h` (14.44) does not compile with this compiler** - seven
+    // diagnostics, from `__pragma(pack(...))` inside a macro expansion (`_CRT_BEGIN_C_HEADER`) to
+    // `expected a type specifier` - which CI never met because its runner's toolset is found under
+    // this root and is a different build. The root comes back when that header compiles; until then
+    // the fallback is the path that works, and it is tested on both kinds of machine.
+    for root in ["C:/Program Files/Microsoft Visual Studio/2022"] {
+        let visual_studio = PathBuf::from(root);
+        for edition in ["Community", "Professional", "Enterprise", "BuildTools"] {
+            let toolsets = visual_studio.join(edition).join("VC/Tools/MSVC");
+            let Ok(entries) = std::fs::read_dir(&toolsets) else {
+                continue;
+            };
+            let mut versions: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+            versions.sort();
+            versions.reverse();
+            for version in versions {
+                add(version.join("include"));
+            }
         }
     }
     for directory in windows_kits_directories() {
