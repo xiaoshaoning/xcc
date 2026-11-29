@@ -786,6 +786,45 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M152 - 2026-11-28 - the tag that was cut on a red tree
+
+`v0.1.16` is tagged at `b5a0a77` and **its CI is red**. So was `c4d130e`, the commit that added `--print-search-dirs`, and
+so was everything after it. I checked CI after `83701e4`, saw green, and then pushed four more commits - including a review
+pass, a version bump and a tag - without looking again. That is `M125`'s failure repeating exactly, and the rule it wrote
+("the gate I broke and did not run") needs a second half: **the gate does not run because I pushed, it runs because I
+asked.**
+
+What CI said:
+
+```
+thread 'the_search_directories_are_printed_in_the_order_they_are_searched' panicked at crates/xcc-cli/tests/cli.rs:451:
+the toolset is listed
+```
+
+My new test asserted that the `windows sdk` section names a Visual Studio toolset. It does here. **It does not on the
+runner** - which means `windows_sdk_directories()` finds no toolset there, and therefore that the SDK fixtures on CI have
+been reading this compiler's *fallback* `vcruntime.h` all along. `M139`'s claim that the runner reads Microsoft's was an
+assumption; the failing test is the first evidence about it either way.
+
+Three changes, in order of honesty:
+
+1. **The test now prints the section when there is no toolset**, and asserts the ordering (toolset before Kits) only where a
+   toolset is listed. The Kits half holds everywhere an SDK exists. "Which branch am I on" belongs in a log, not in a
+   guess - this machine is the only witness for the toolset branch, and `tests/real.rs` already asserts by *text* which
+   `vcruntime.h` was read.
+2. **A CI step lists both `Microsoft Visual Studio` roots.** Printed, not asserted: a runner with the SDK and no IDE is a
+   legitimate environment, and the useful fact is which of the two it is.
+3. **The stale comment in `platform.rs` is gone.** It said the `(x86)` root "was tried and reverted" while the loop beneath
+   it lists that root - a comment describing the opposite of the code, which is the arc's oldest defect wearing new clothes.
+   It now says why the root is there (`Build Tools` installs into it), that it came back when `__pragma` and `_CRT_PACKING`
+   made Microsoft's header compile, and that CI appears to have no toolset at all.
+
+The tag stays where it is. Moving a published tag is worse than a release whose CI is red for an hour; what the tag points
+at is true of the code, and what was false was my claim about CI, which `M152` is.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 38 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M151 - 2026-11-28 - the census that found one, in a fixture that passes
 
 The `intrin` fixture established that six Microsoft intrinsics had been silently implicit `int`s. That raised a question

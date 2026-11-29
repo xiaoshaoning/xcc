@@ -77,18 +77,15 @@ pub fn windows_sdk_directories() -> Vec<PathBuf> {
             directories.push(path);
         }
     };
-    // The C runtime's headers are three directories below the toolset's version, which is a name
-    // nobody should have to spell - so the newest toolset that has them wins.
-    //
-    // **`Program Files` only, and that is a known gap rather than a choice.** `Build Tools` - the
-    // product `winget` installs, and the one a machine without the full IDE has - installs into
-    // `Program Files (x86)`, so a toolset there is invisible to this search and the fallback
-    // `vcruntime.h` is used instead. Adding the second root was tried and reverted: it exposed that
-    // **Microsoft's own `vcruntime.h` (14.44) does not compile with this compiler** - seven
-    // diagnostics, from `__pragma(pack(...))` inside a macro expansion (`_CRT_BEGIN_C_HEADER`) to
-    // `expected a type specifier` - which CI never met because its runner's toolset is found under
-    // this root and is a different build. The root comes back when that header compiles; until then
-    // the fallback is the path that works, and it is tested on both kinds of machine.
+    // **Both `Program Files` roots, because `Build Tools` installs into the `(x86)` one.** The
+    // product `winget` installs - and the one a machine without the full IDE has - puts its toolset
+    // under `Program Files (x86)`; a search that knew only `Program Files` read this compiler's
+    // fallback `vcruntime.h` on exactly the machines most likely to have the SDK and no IDE. The
+    // second root was once tried and reverted because Microsoft's `vcruntime.h` did not compile at
+    // all; `__pragma` and `_CRT_PACKING` in the bridge `vadefs.h` are what made it compile, and the
+    // root came back with them. (CI's runner appears to find *no* toolset at all - the
+    // `--print-search-dirs` test reports which branch a machine is on - so this machine is the one
+    // witness for the branch, and `tests/real.rs` asserts by *text* which `vcruntime.h` was read.)
     for root in [
         "C:/Program Files/Microsoft Visual Studio/2022",
         "C:/Program Files (x86)/Microsoft Visual Studio/2022",

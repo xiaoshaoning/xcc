@@ -48,6 +48,14 @@ jobs:
         run: |
           clang --version
           ls "/c/Program Files (x86)/Windows Kits/10/Include" >/dev/null
+          # **Which of the two header branches this runner exercises.** The SDK fixtures read
+          # Microsoft's `vcruntime.h` when a toolset is found and this compiler's fallback when it
+          # is not - and the difference was invisible until `--print-search-dirs` test failed
+          # *here*. Printed and not asserted: a runner with the SDK and no IDE is a legitimate
+          # environment (that is what the Kits plus an empty `Microsoft Visual Studio` looks like),
+          # and what matters is knowing which branch CI is on rather than insisting on one.
+          ls "/c/Program Files/Microsoft Visual Studio/2022" 2>/dev/null || echo "no toolset root under Program Files"
+          ls "/c/Program Files (x86)/Microsoft Visual Studio/2022" 2>/dev/null || echo "no toolset root under Program Files (x86)"
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
