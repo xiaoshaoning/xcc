@@ -84,10 +84,13 @@ fn first_difference(ours: &[String], theirs: &[String]) -> String {
 
 #[test]
 fn xcc_preprocesses_the_corpus_like_clang() {
-    if !clang_exists() {
-        eprintln!("pp gate: no clang on PATH, so the comparison is skipped");
-        return;
-    }
+    // **`clang` here is the oracle, not an option**: the comparison is what this gate *is*, and
+    // returning early reported `ok` while comparing nothing. Same repair as the differential gate's,
+    // made in the same commit because it is the same hole.
+    assert!(
+        clang_exists(),
+        "this gate compares the preprocessor with `clang -E`, and no `clang` is on PATH: install one          (a development requirement), because a skip here reports ok while checking nothing"
+    );
 
     let mut compared = 0;
     let mut skipped_includes = 0;

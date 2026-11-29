@@ -209,10 +209,14 @@ fn clang_runs(source: &Path, exe: &Path) -> Option<(Outcome, Vec<u8>)> {
 
 #[test]
 fn the_corpus_runs_like_clang() {
-    if !clang_exists() {
-        eprintln!("differential: no clang on PATH, so nothing to compare against");
-        return;
-    }
+    // **`clang` is the oracle of this whole file, so its absence is a failure and not a skip.**
+    // Returning here reported `ok` while comparing nothing at all - the shape of hole M145 found in
+    // the SDK fixtures, one suite over. The ratchets below would catch a corpus that shrank, and they
+    // cannot catch a corpus that was never looked at.
+    assert!(
+        clang_exists(),
+        "the differential gate compares this compiler with `clang -O0`, and no `clang` is on PATH:          install one (it is a development requirement of this project), because a skip here reports          ok while checking nothing"
+    );
     let mut files: Vec<PathBuf> = std::fs::read_dir(corpus())
         .expect("the corpus is in the repository")
         .map(|entry| entry.expect("an entry").path())

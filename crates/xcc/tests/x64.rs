@@ -45,10 +45,20 @@ const PROGRAMS_ONLY_THIS_BACK_END_COMPILES: usize = 4;
 
 /// A linker for the object this back end writes: `clang` first, because it drives `lld-link` and
 /// the object is COFF.
-fn linker() -> Option<&'static str> {
+/// A host compiler, used as the *oracle* for the objects this back end writes: it links them, and a
+/// host that refuses an object is the check that the object is well-formed.
+///
+/// **Not optional** - the same repair as `exe.rs`'s helper in the same commit: three tests here took
+/// a `None` from it as a skip, which is a test that reports `ok` while linking nothing.
+fn linker() -> &'static str {
     ["clang", "cc", "gcc"]
         .into_iter()
         .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "the objects this back end writes are checked by linking them with a host compiler,                  and none of `clang`, `cc` or `gcc` is on PATH: install one, because a skip here                  reports ok while checking nothing"
+            )
+        })
 }
 
 fn corpus() -> PathBuf {
@@ -84,7 +94,7 @@ fn build_and_run(source: &str, opt_level: u8, dir: &Path, name: &str) -> Option<
     let object = dir.join(format!("{name}.o{opt_level}.obj"));
     let exe = dir.join(format!("{name}.o{opt_level}.exe"));
     std::fs::write(&object, artifact.bytes()).expect("the object is written");
-    let link = Command::new(linker()?)
+    let link = Command::new(linker())
         .arg("-o")
         .arg(&exe)
         .arg(&object)
@@ -136,10 +146,7 @@ fn temp_dir(name: &str) -> PathBuf {
 
 #[test]
 fn the_constructs_the_slice_lowers_behave() {
-    let Some(_) = linker() else {
-        eprintln!("no linker on this machine: the own back end's tests are skipped");
-        return;
-    };
+    let _ = linker();
     let dir = temp_dir("constructs");
     // Each program returns what it means, and the exit status is the return value of `main`.
     let programs: &[(&str, &str, i32)] = &[
@@ -821,10 +828,7 @@ long long pick(int first, ...) { va_list ap; va_start(ap, first); char c = (char
 /// test because the direct-call path is the one that could drop the address.
 #[test]
 fn a_function_address_that_never_escapes_is_still_a_direct_call() {
-    let Some(_) = linker() else {
-        eprintln!("no linker on this machine: the own back end's tests are skipped");
-        return;
-    };
+    let _ = linker();
     let dir = temp_dir("address-direct");
     let source = "int f(void) { return 7; } int main(void) { int (*p)(void) = f; return p(); }";
     let ran = build_and_run(source, 2, &dir, "direct");
@@ -852,8 +856,7 @@ fn every_program_refused_here_is_refused_by_clang_too() {
         .arg("--version")
         .output()
     else {
-        eprintln!("no clang on this machine: the refusal oracle is skipped");
-        return;
+        panic!("the refusal oracle is `clang` and it is not on PATH: install one");
     };
     assert!(clang.status.success(), "clang answers");
     let mut refused = 0usize;
@@ -930,10 +933,7 @@ const SIZE_CEILING: usize = 81_950;
 
 #[test]
 fn the_corpus_agrees_through_both_back_ends() {
-    let Some(_) = linker() else {
-        eprintln!("no linker on this machine: the own back end's corpus test is skipped");
-        return;
-    };
+    let _ = linker();
     let mut files: Vec<PathBuf> = std::fs::read_dir(corpus())
         .expect("the corpus is in the repository")
         .map(|entry| entry.expect("an entry").path())
@@ -1060,10 +1060,7 @@ fn the_corpus_agrees_through_both_back_ends() {
 /// this compiler's for reasons that have nothing to do with instructions.
 #[test]
 fn the_corpus_is_within_the_code_size_that_was_measured() {
-    let Some(_) = linker() else {
-        eprintln!("no linker on this machine: the size check is skipped");
-        return;
-    };
+    let _ = linker();
     let mut files: Vec<PathBuf> = std::fs::read_dir(corpus())
         .expect("the corpus is in the repository")
         .map(|entry| entry.expect("an entry").path())

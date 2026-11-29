@@ -29,6 +29,21 @@ jobs:
             echo 'a front end module mentioned a back end (CONSTRAINTS 1)'
             exit 1
           fi
+      # **The oracles the comparative gates need.** `clang` is the oracle for the differential
+      # corpus, the preprocessor gate, the ABI test and the host linkers - and until now every one of
+      # those *skipped* when it was missing, so a runner image without LLVM would have reported a green
+      # suite that compared nothing (M145's hole, one layer out). It is asserted here, before the tests,
+      # so the dependency is a named step rather than a hope.
+      #
+      # The Windows SDK is the other half: the SDK fixtures skip cleanly when no header set exists,
+      # which is right for a developer's machine and wrong for the runner that is supposed to exercise
+      # them, so the runner says which it is.
+      - name: The oracles the gates compare against
+        shell: bash
+        run: |
+          clang --version
+          ls "/c/Program Files (x86)/Windows Kits/10/Include" >/dev/null
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       # A failing test is reported *as an annotation*, so the failure is visible on the check without

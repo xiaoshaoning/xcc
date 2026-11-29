@@ -786,6 +786,34 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M147 - 2026-11-28 - the five oracles that could be absent
+
+`M145` found a gate that was dark and `M146` an assertion that could not fail. This is the same question asked of the whole
+suite: **which gates can decide not to run?** Sixteen `eprintln!(... skipped)` lines across seven files; none fires on this
+machine, and that is exactly why they were worth counting - the local run cannot tell me whether the seed is there.
+
+They split in two, and only one half is a skip.
+
+**A missing oracle is a failure.** `clang` is what the differential corpus, the preprocessor gate, the ABI test, the host
+linkers in `exe.rs` and `x64.rs` and the refusal oracle in `x64.rs` compare *against* - the project's whole evidentiary
+position. Five of those six sites returned early and reported `ok` when it was missing, so a runner without LLVM would have
+produced a green suite that compared nothing at all. They now panic, naming the claim and the fact that an oracle is a
+development requirement. That is also why the ratchets could not have saved them: `PROGRAMS_THAT_RAN = 417` catches a corpus
+that shrank, and cannot catch a corpus nobody looked at - the early return was *above* the assertion.
+
+**A missing SDK stays a skip**, and the reason is different: a Windows machine without the Windows SDK is a real machine
+(a Rust developer who is not a Windows developer), and the five `real.rs` cases use `windows_sdk()` - one place - whose
+*unusable* branch already fails since M145. What was missing is the other half: CI is the environment where those fixtures
+must not skip, and nothing said so. A step before the tests now runs `clang --version` and lists the Kits' `Include`
+directory, so the runner states which environment it is instead of letting the suite decide quietly.
+
+The measurement, for the record: on this machine `pp gate: 428 programs compared with clang -E, 38 skipped` and
+`differential: 418 ran, 4 refused, 44 skipped` - the *counts* were already reported, but only under `--nocapture`, which is
+the visibility problem the rule about warnings is about.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 37 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M146 - 2026-11-28 - the warning with no cause, and the assertion that could not fail
 
 Review of the `intrin` commit. The gate repair held; three things around it did not.
