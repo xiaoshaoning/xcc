@@ -38,6 +38,11 @@ jobs:
       # The Windows SDK is the other half: the SDK fixtures skip cleanly when no header set exists,
       # which is right for a developer's machine and wrong for the runner that is supposed to exercise
       # them, so the runner says which it is.
+      #
+      # **The path below is written here on purpose and not asked of the compiler.** It is a statement
+      # about the *image* ("this runner has the SDK"), which is a different question from "this
+      # compiler finds it" - the tests answer that one, and `M145` is what happens when one of the two
+      # is assumed from the other.
       - name: The oracles the gates compare against
         shell: bash
         run: |

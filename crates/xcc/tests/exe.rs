@@ -13,27 +13,11 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
-/// Whether a linker is on this machine: without one there is nothing to test.
-/// A host compiler, used as the *oracle* for the objects this compiler writes: it links them, and a
-/// host that refuses an object is the check that the object is well-formed.
-///
-/// **Not optional.** This returned `Option` and three tests took the `None` branch as a skip, which
-/// is a test that reports `ok` while linking nothing - the hole `M145` found in the SDK fixtures, in
-/// three more places. A machine with no host compiler cannot check the claim these tests exist for,
-/// so it fails and names the claim.
-fn linker() -> &'static str {
-    // `clang` first, which is the compiler the comparison tests build against; `x64.rs` asks the same
-    // question in the same order, because two helpers that probe in different orders answer differently
-    // on a machine that has more than one.
-    ["clang", "cc", "gcc"]
-        .into_iter()
-        .find(|candidate| Command::new(candidate).arg("--version").output().is_ok())
-        .unwrap_or_else(|| {
-            panic!(
-                "the objects this compiler writes are checked by linking them with a host compiler,                  and none of `clang`, `cc` or `gcc` is on PATH: install one, because a skip here                  reports ok while checking nothing"
-            )
-        })
-}
+mod common;
+
+/// The host compiler this file links its objects with, and the *one* place that decides an oracle is
+/// required rather than optional - see `tests/common/mod.rs` for why.
+use common::linker;
 
 /// `alloca` by the names programs write it.
 ///
@@ -892,7 +876,7 @@ int main(void) {\n\
 
 #[test]
 fn a_program_links_and_exits_with_its_return_value() {
-    let linker = linker();
+    let linker = linker("links the object this compiler writes and runs the image");
     let source = "int main(void) { return 42; }";
     let artifact = Compile::new(Options::default())
         .compile("t.c", source)
@@ -925,7 +909,7 @@ fn a_program_using_the_c_library_links_against_it_and_runs() {
     // M8's libc claim, minus the variadic half: a program that includes our headers and calls the
     // C runtime's own `fopen`, `fwrite`, `fseek`, `fgetc`, `fclose` and `remove` - a 32-bit
     // `fseek` offset and all - built by xcc and linked by the host's linker.
-    let linker = linker();
+    let linker = linker("links the object this compiler writes against the C library and runs it");
     let source = "
 #include <stdio.h>
 
@@ -981,7 +965,8 @@ fn a_program_that_prints_links_and_prints_the_same_as_clang() {
     // integer, character, string and pointer arguments - a variadic call whose signature only the
     // call site knows, lowered as an indirect call. The program is a `.c` file beside this test,
     // because the last two attempts to keep it in a string literal lost an escape each time.
-    let linker = linker();
+    let linker =
+        linker("links the object this compiler writes for the printf front end and runs it");
     let source = include_str!("printf_acceptance.c");
     // Level 2, because the floating-point half of a variadic call is the one construct Cranelift
     // cannot lower: it would write the vector register alone, and `printf` prints zeros.
@@ -1094,10 +1079,11 @@ fn the_calling_convention_agrees_with_clang_in_both_directions() {
     // varargs rule, and MinGW's gcc does not duplicate a variadic `double` into a general register, so
     // a gcc caller would read this compiler's callee as zeros. The oracle is named for the same
     // reason a measurement is instrumented.
-    let Ok(clang) = Command::new("clang").arg("--version").output() else {
-        // An oracle, not an option - see `linker` above for why this is a failure and not a skip.
-        panic!("the ABI test's oracle is `clang` and it is not on PATH: install one");
-    };
+    common::clang("checks the ABI against clang's own caller");
+    let clang = Command::new("clang")
+        .arg("--version")
+        .output()
+        .expect("clang was just found on PATH");
     assert!(clang.status.success(), "clang answers");
     // The callee has an integer between two doubles, so the *position* decides the register - the
     // mistake that shipped twice. The variadic half goes one way only: a clang caller duplicates a

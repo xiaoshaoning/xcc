@@ -13,6 +13,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod common;
+
 use xcc::{Interner, Options, Prepared, SourceFile, TokenKind};
 
 /// Files that cannot agree, and why. Every entry is a reason, never a count.
@@ -20,13 +22,6 @@ const EXPECTED_DIFFERENCES: &[(&str, &str)] = &[];
 
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus")
-}
-
-fn clang_exists() -> bool {
-    Command::new("clang")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
 }
 
 /// What `clang -E` says the tokens are, lexed with our own lexer.
@@ -87,10 +82,7 @@ fn xcc_preprocesses_the_corpus_like_clang() {
     // **`clang` here is the oracle, not an option**: the comparison is what this gate *is*, and
     // returning early reported `ok` while comparing nothing. Same repair as the differential gate's,
     // made in the same commit because it is the same hole.
-    assert!(
-        clang_exists(),
-        "this gate compares the preprocessor with `clang -E`, and no `clang` is on PATH: install one          (a development requirement), because a skip here reports ok while checking nothing"
-    );
+    common::clang("compares the preprocessor with `clang -E`");
 
     let mut compared = 0;
     let mut skipped_includes = 0;

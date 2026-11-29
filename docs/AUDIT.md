@@ -786,6 +786,31 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M148 - 2026-11-28 - the sentence that had already drifted twice
+
+Review of the skip audit. The policy was right and its expression was scattered: **"an oracle is required" appeared five
+times in three files**, which is how it drifted into five skips in the first place.
+
+`crates/xcc/tests/common/mod.rs` now owns the decision - `clang(claim)` and `linker(claim)` - and the claim is a *parameter*,
+because the panic is read by whoever is setting up a machine and needs the reason. `exe.rs`, `x64.rs` and `pp_gate.rs` all
+ask it; `differential.rs` keeps its single inline assertion, because a shared module with one caller is a module that earns
+nothing, and it lives in the other crate where the helper could not be reached anyway.
+
+Two things fell out of the move:
+
+- `pp_gate.rs`'s `clang_exists()` became dead code - it was only ever the guard's condition - and clippy said so on the next
+  run. Deleted rather than kept "in case".
+- The panic text had been assembled with line continuations and arrived with **eighteen spaces in the middle of the
+  sentence** (`"…host compiler,                  and none of…"`). A message that is only seen when a machine is broken is
+  exactly the message nobody proof-reads, which is the argument for it living in one file.
+
+**And the CI step that looks like duplication is not.** It writes the Kits path by hand, which is the fact our
+`platform.rs` also knows - so the comment now says why: it answers a question about the *image* ("this runner has the SDK"),
+and the tests answer "this compiler finds it". `M145` is what happens when the second is assumed from the first.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 37 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M147 - 2026-11-28 - the five oracles that could be absent
 
 `M145` found a gate that was dark and `M146` an assertion that could not fail. This is the same question asked of the whole
