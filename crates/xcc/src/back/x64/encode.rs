@@ -1121,6 +1121,11 @@ impl Encoder<'_> {
         // safe to leave the flags alone because nothing here reads them across an operation: a
         // comparison computes its answer inside its own encoding, and a branch compares and jumps in
         // one op. That was true before this change - the instructions were simply pointless.
+        //
+        // **`and` and the shifts are deliberately absent.** `x & 0` is 0 and not `x`, so dropping it
+        // would be a wrong answer; `shl`/`shr`/`sar` by zero *are* copies, and they do not occur in
+        // the corpus (measured: not one in 155 programs), so `shift` has no such case to skip. A
+        // reader who sees an "incomplete" list should find this paragraph before completing it.
         if value == 0 && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor) {
             if target != left {
                 self.mov_reg(target, left);

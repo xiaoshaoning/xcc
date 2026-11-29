@@ -786,6 +786,26 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M128 - 2026-11-25 - the list that looked incomplete
+
+Review of the `arith $0` skip. One finding, and it is about a comment rather than the code.
+
+The skip lists four operations - `add`, `sub`, `or`, `xor` - and a reader will immediately wonder about the other four that
+take an immediate: `and`, `shl`, `shr`, `sar`. The code was right to leave them out, and said nothing about why, which is the
+shape of comment that gets "completed" by the next person:
+
+- **`x & 0` is 0**, not `x` - dropping it would be a wrong answer, and it is also absent from the corpus (0 occurrences);
+- **`shl`/`shr`/`sar` by zero are copies**, so they *would* qualify, and they go through `shift` rather than
+  `binary_immediate` - measured, and there is not one in 155 corpus programs, so there is no case to skip there either.
+
+Both facts are in the comment now, with the measurement that backs them, so the list reads as complete rather than as an
+oversight.
+
+**And the fix verified against the disassembly it was derived from**: the same 155 programs, re-disassembled, hold **zero**
+`add/sub/or/xor $0x0` - the pattern that was 34 instructions and 136 bytes. A fix measured the way the problem was measured.
+
+219 unit, 61 exe; fmt and clippy clean.
+
 ### M127 - 2026-11-25 - the 20% that is the calling convention
 
 The measurement that was going to justify a coalescing pass. It ends the code-size arc instead.
