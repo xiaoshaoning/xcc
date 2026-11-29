@@ -97,6 +97,39 @@ fn a_stack_allocation_answers_to_the_names_programs_write() {
 /// Both extensions landed in one commit and the second half of GNU's rule was missing: `typeof(x++)`
 /// incremented `x`, because the operand was parsed in evaluated mode. `sizeof` had the right shape
 /// three lines away - `unevaluated` set around the parse - and the fix is the same two lines.
+/// **`__pragma(...)` works, and inside a macro expansion where `#pragma` cannot.**
+///
+/// A `#pragma` is a line-oriented directive and a macro's body is not a line, so Microsoft spells
+/// the ones its *headers* carry as `__pragma(pack(push, _CRT_PACKING))` - `vcruntime.h` defines
+/// `_CRT_BEGIN_C_HEADER` that way and then calls it. The words inside go to the same handler a
+/// `#pragma` goes to, which is why the two spellings cannot drift apart.
+///
+/// **Without it the failure is silent, which is why this test exists**: `__pragma(pack(push, 4))` at
+/// file scope was read as a call, the declarations after it were mangled, and `sizeof` came back
+/// **0** - a wrong answer rather than a diagnostic. Checked by mutation: removing the handler makes
+/// this program print `0 0 0`.
+#[test]
+#[cfg(target_os = "windows")]
+fn microsofts_pragma_works_inside_a_macro() {
+    let program = r#"#include <stdio.h>
+#define PACKED_BEGIN __pragma(pack(push, 1))
+#define PACKED_END   __pragma(pack(pop))
+struct A { char c; int i; };
+PACKED_BEGIN
+struct B { char c; int i; };
+PACKED_END
+struct C { char c; int i; };
+int main(void) {
+    printf("%d %d %d\n", (int)sizeof(struct A), (int)sizeof(struct B), (int)sizeof(struct C));
+    return 0;
+}
+"#;
+    let out = run_linked("microsoft-pragma", program, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let printed = String::from_utf8_lossy(&out.stdout).replace("\r", "");
+    assert_eq!(printed, "8 5 8\n");
+}
+
 /// **Every integer literal the parser reads, `#if` reads the same way** - value *and* sign.
 ///
 /// The two readers are one function now (`literal::digits_value`), but that is a fact about today's

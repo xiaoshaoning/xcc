@@ -786,6 +786,42 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M139 - 2026-11-28 - the toolset that was installed, and the two searches that must not mix
+
+The install "failure" was the installer being right: **Visual Studio Build Tools 2022 was already installed** - `vswhere`
+says `isComplete: true`, instance `b1b65733` - at `C:\Program Files **(x86)**\Microsoft Visual Studio2\BuildTools`,
+with the toolset at `VC/Tools/MSVC/14.44.35207/include/{vcruntime.h, vcruntime_startup.h}`: exactly the two headers the SDK
+does not ship. `winget install` re-runs the bootstrapper, which refuses to install what exists and exits 1.
+
+**So this machine *did* have a toolset, and `windows_sdk_directories()` never saw it** because it searched `Program Files`
+only. CI was unaffected for the right reason and by luck: its runner has Enterprise under the other root.
+
+**Adding the root was right for one search and wrong for the other**, and the difference is the finding:
+
+- `windows_sdk_directories()` (toolset + Kits, no mingw) **works** with Microsoft's `vcruntime.h` - the SDK's own
+  `windows.h` compiles against it, which is now tested on this machine as well as on CI;
+- `platform_directories()` (mingw + Kits) mixing in the toolset produced four
+
+```
+vcruntime.h:111  redefinition of `_CRT_STRINGIZE` is different
+```
+
+A marker and a body-printing trace settled it: the *first* bodies were mingw's (`__CRT_STRINGIZE`, `__cdecl`) and the second
+Microsoft's (`_CRT_STRINGIZE_`, `__CLRCALL_PURE_OR_CDECL`) - a translation unit holding two toolchains' definitions of the same
+name. **The general search now lists mingw and the Kits; the SDK-only search lists the toolset (both roots) and the Kits.** The
+two are not mixed, and each says why.
+
+**And `__pragma(...)` had to be implemented, which the same investigation showed the hard way.** `_CRT_BEGIN_C_HEADER` is a
+macro whose body is `__pragma(pack(push, _CRT_PACKING))`, and `#pragma` is a line-oriented directive that cannot live in a
+macro. Without the handler, `__pragma(pack(push, 4))` at file scope was read as a call, the declarations after it were
+mangled, and `sizeof` came back **0** - a silent wrong answer, which is why the test is a running program that prints three
+sizes rather than an assertion about pragmas. The words go to the same handler a `#pragma` goes to, so the spellings cannot
+drift. (`_CRT_PACKING` itself now lives in the bridge `vadefs.h`, where the *toolset's* `vadefs.h` keeps it - our bridge
+shadows that file, so Microsoft's `vcruntime.h` was asking us for a number it expected to be there.)
+
+219 unit, 58 parser, **64 exe** (+1), 17 real, 6 invalid, 1 crt, 37 CLI, 5 hostile, 6 x64; differential 417 ran / 0
+mismatched; fmt and clippy clean.
+
 ### M138 - 2026-11-28 - the toolset that was there all along, and the header that does not compile
 
 The winget install kept failing with exit code 1, and the reason was in the installer's own log, in Chinese:

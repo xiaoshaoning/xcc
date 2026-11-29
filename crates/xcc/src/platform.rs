@@ -45,7 +45,12 @@ pub fn platform_directories() -> Vec<PathBuf> {
         add(PathBuf::from(candidate));
     }
 
-    for directory in windows_sdk_directories() {
+    // **The Kits, not the toolset.** A general search lists mingw and the Kits; adding the MSVC
+    // toolset to it produces a translation unit holding mingw's `_mingw.h` and Microsoft's
+    // `vcruntime.h`, which both define `_CRT_STRINGIZE` and `__CRTDECL` differently - measured, four
+    // "redefinition ... is different" errors on the first `windows.h` that tried it. The toolset is
+    // in [`windows_sdk_directories`], which the SDK-only callers use and which never has mingw in it.
+    for directory in windows_kits_directories() {
         add(directory);
     }
 
@@ -84,7 +89,10 @@ pub fn windows_sdk_directories() -> Vec<PathBuf> {
     // `expected a type specifier` - which CI never met because its runner's toolset is found under
     // this root and is a different build. The root comes back when that header compiles; until then
     // the fallback is the path that works, and it is tested on both kinds of machine.
-    for root in ["C:/Program Files/Microsoft Visual Studio/2022"] {
+    for root in [
+        "C:/Program Files/Microsoft Visual Studio/2022",
+        "C:/Program Files (x86)/Microsoft Visual Studio/2022",
+    ] {
         let visual_studio = PathBuf::from(root);
         for edition in ["Community", "Professional", "Enterprise", "BuildTools"] {
             let toolsets = visual_studio.join(edition).join("VC/Tools/MSVC");

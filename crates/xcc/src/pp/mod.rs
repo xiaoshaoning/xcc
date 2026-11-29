@@ -912,6 +912,38 @@ impl Preprocessor<'_> {
             self.too_many_tokens(raw.token.span);
             return;
         }
+        // **`__pragma(...)`: Microsoft's pragma that can appear inside a macro expansion.** `#pragma`
+        // is a line-oriented directive and a macro's body is not a line, so the SDK spells the ones
+        // its *headers* carry this way - `vcruntime.h` defines `_CRT_BEGIN_C_HEADER` as
+        // `__pragma(pack(push, _CRT_PACKING))` and then calls it, and a compiler that reads it as a
+        // call reports "expected a type specifier" at the top of a file that has no declarations yet.
+        //
+        // The words inside are handed to the same handler a `#pragma` goes to, so `pack`, `weak`,
+        // `push_macro` and the harmless list mean the same thing in both spellings and cannot drift
+        // apart. Nothing is emitted: a pragma is an instruction to the compiler, not a token.
+        if raw.token.kind == TokenKind::Ident
+            && self.is_spelled(&raw.token, "__pragma")
+            && self
+                .peek()
+                .is_some_and(|next| self.is_punct(&next.token, "("))
+        {
+            self.next(); // the `(`
+            let mut words = Vec::new();
+            let mut depth = 1usize;
+            while let Some(next) = self.next() {
+                if self.is_punct(&next.token, "(") {
+                    depth += 1;
+                } else if self.is_punct(&next.token, ")") {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                words.push(next);
+            }
+            self.pragma(&words, raw.token.span);
+            return;
+        }
         // A byte that is no token: reported here and not in the lexer, because this is the first
         // layer that knows whether the text is part of the program at all. `sqlite3.c` keeps a page
         // of Tcl inside `#if 0`, and every `$` in it is a stray byte to a lexer.
