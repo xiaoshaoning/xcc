@@ -786,6 +786,51 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M149 - 2026-11-28 - the decision that had no output
+
+Two leftovers from the skip audit, and then the flag that makes the audit's central fact observable.
+
+**The leftover with a wrong guard.** `cli.rs`'s "a program that includes the SDK's `windows.h` runs" guarded on
+`platform_directories()` - the **mingw-first** search - so on a machine whose `windows.h` came from mingw it would have
+exercised the mingw path while its name claimed the SDK's. It asks `windows_sdk_directories()` now, which is the function
+that answers the question the test's name asks.
+
+**The audited one.** `bcc20-sys`'s acceptance test skips when `libbcc20` is not loadable, and on this machine it always
+skips - so M9's measuring stick has never been made here. That is the legitimate kind of skip (a 16-bit Borland DLL is not
+going to be on CI), and it is now written down: `no libbcc20 on this machine (set BCC20_LIB or put it on PATH)` is the only
+line a reader can see, and the fact that the corpus is fixed at six files is already an assertion.
+
+**And `--print-search-dirs`.** The two-search split - `platform_directories()` = mingw + Kits for a compiler looking for
+`<unistd.h>`, `windows_sdk_directories()` = toolset + Kits for the SDK's own headers, never mixed - is the design decision
+that M139 got wrong and M145 paid for, and it had **no user-facing surface at all**. A compiler that chose the wrong
+`vcruntime.h` said nothing; the only witness was a test that had gone dark.
+
+```
+$ xcc --print-search-dirs
+platform (mingw + the Windows Kits: what a compiler looks in for <unistd.h> and <windows.h> alike):
+  C:/msys64/ucrt64/include
+  ...
+windows sdk (the Visual Studio toolset + the Kits: what the SDK's own headers need, never mixed with mingw):
+  C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/include
+  C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/ucrt
+  ...
+bridged headers (this compiler ships them, and they are read before the host's):
+  alloca.h excpt.h malloc.h intrin.h vadefs.h emmintrin.h x86intrin.h
+fallback headers (read only when neither this compiler nor the host has the name):
+  vcruntime.h vcruntime_startup.h
+```
+
+Both lists the header tables own are printed from **them** (`headers::bridges()`, `headers::fallbacks()`), so the output
+cannot disagree with what the search does. The test asserts the one ordering that matters - the toolset before the Kits
+inside the SDK section - and fails if the section prints the Kits-only list, which is how the assertion was checked.
+
+Two small things it forced: `inputs` is no longer `required` in clap (a flag that asks about the *machine* has no source to
+name; the "no source files" error is now ours, and says so), and paths are printed with forward slashes **for display only** -
+`platform` builds them with a mix of separators, which the compiler does not care about and a reader reads as a bug.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, **38 CLI** (+1), 5 hostile, 6 x64, 1 pp gate, 1 differential (418
+ran), 4 bcc20-sys; fmt and clippy clean.
+
 ### M148 - 2026-11-28 - the sentence that had already drifted twice
 
 Review of the skip audit. The policy was right and its expression was scattered: **"an oracle is required" appeared five

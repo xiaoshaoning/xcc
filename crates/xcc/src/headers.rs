@@ -184,6 +184,20 @@ pub(crate) fn c11_headers() -> &'static [(&'static str, Disposition)] {
 }
 
 /// The text of a header this compiler ships, by the name an `#include` uses.
+/// The names this compiler ships a **bridge** for: read before the host's directories, so this
+/// compiler's copy wins wherever a host has one too - which is a fact a user needs to see when the
+/// SDK's header and this compiler's disagree, and the reason `--print-search-dirs` prints it.
+pub fn bridges() -> Vec<&'static str> {
+    BRIDGE_HEADERS.iter().map(|(name, _)| *name).collect()
+}
+
+/// The names this compiler ships a **fallback** for: read only when neither this compiler nor the
+/// host has the name. `vcruntime.h` is the one that matters - the Windows SDK's `corecrt.h` opens by
+/// including it, and it belongs to the Visual Studio toolset rather than to the SDK.
+pub fn fallbacks() -> Vec<&'static str> {
+    FALLBACK_HEADERS.iter().map(|(name, _)| *name).collect()
+}
+
 pub(crate) fn builtin(name: &str) -> Option<&'static str> {
     match disposition(name) {
         Some(Disposition::Shipped(text)) => Some(text),

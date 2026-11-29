@@ -37,7 +37,10 @@ mod cir;
 mod compile;
 mod diag;
 mod explain;
-mod headers;
+// Public because `--print-search-dirs` prints the two facts it owns: which header names this
+// compiler ships a bridge or a fallback for. The *directories* are `platform`'s, and that module is
+// public for the same reason.
+pub mod headers;
 mod intern;
 mod lex;
 mod literal;

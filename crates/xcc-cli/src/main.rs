@@ -43,6 +43,18 @@ struct Args {
     #[arg(long = "explain")]
     explain: bool,
 
+    /// Print every directory this compiler will search for a header, in the order it searches them,
+    /// and exit - the answer to "which `windows.h` did it read?", which nothing used to answer.
+    ///
+    /// There are **two searches and they are not the same list**: the general one lists mingw before
+    /// the Windows Kits, because a compiler looking for `<unistd.h>` wants mingw's; the SDK one lists
+    /// the Visual Studio toolset before the Kits, because the SDK's headers need the toolset's
+    /// `vcruntime.h` and must not be mixed with mingw's. A compiler that quietly used one where the
+    /// other was meant read the wrong `vcruntime.h` for a day (see `AUDIT.md`, M139 and M145) and
+    /// nothing could see it, because the choice had no output at all until this flag existed.
+    #[arg(long = "print-search-dirs")]
+    print_search_dirs: bool,
+
     /// Write the object here instead of next to the source.
     #[arg(short = 'o', value_name = "PATH")]
     output: Option<PathBuf>,
@@ -107,7 +119,11 @@ struct Args {
     undefines: Vec<String>,
 
     /// C source files.
-    #[arg(value_name = "FILE", required = true)]
+    ///
+    /// **Not `required` in clap**, because `--print-search-dirs` answers a question about the
+    /// *machine* and has no source to name; the check that a compile has an input lives below, where
+    /// it can say which modes need one.
+    #[arg(value_name = "FILE")]
     inputs: Vec<PathBuf>,
 }
 
@@ -204,6 +220,14 @@ fn compile_command_line() -> ExitCode {
     #[cfg(feature = "dos16")]
     if args.target == TargetArg::Dos16 {
         return dos16(&args);
+    }
+    if args.print_search_dirs {
+        print_search_dirs();
+        return ExitCode::SUCCESS;
+    }
+    if args.inputs.is_empty() {
+        eprintln!("xcc: no source files: name a `.c` file, or ask `--print-search-dirs`");
+        return ExitCode::from(2);
     }
     if args.explain && (args.compile_only || args.preprocess_only || args.run) {
         eprintln!("xcc: --explain is a mode of its own: no -c, -E or --run with it");
@@ -553,6 +577,76 @@ fn dos16(args: &Args) -> ExitCode {
 /// The exit is `std::process::exit`, not a returned `ExitCode`: `main`'s `int` is the whole
 /// status on Windows, and truncating it to a byte would make a comparison with a real executable
 /// wrong for a program that returns more than 255.
+/// What `--print-search-dirs` prints: the three searches, in the order each one searches, and the
+/// header names this compiler's own copies shadow or stand in for.
+///
+/// The three lists are the *only* answers the compiler has to "where does a header come from", and
+/// they are printed rather than described because a description would be a fourth copy of the same
+/// fact - the one that goes stale. Each is named with the question it answers, so a reader can tell
+/// which one their situation needs.
+fn print_search_dirs() {
+    let mut out = String::new();
+    let mut section = |title: &str, why: &str, directories: Vec<std::path::PathBuf>| {
+        out.push_str(&format!(
+            "{title} ({why}):
+"
+        ));
+        if directories.is_empty() {
+            out.push_str(
+                "  (none found on this machine)
+",
+            );
+        }
+        for directory in directories {
+            // **Forward slashes for display only.** The value is whatever `platform` built, and on
+            // Windows that is a mix of `/` and `\` depending on which helper joined it - which the
+            // compiler does not care about and a reader does, because a path with both in it reads
+            // as a bug in the answer. Nothing here is used to find a file.
+            let shown = directory.display().to_string().replace('\\', "/");
+            out.push_str(&format!(
+                "  {shown}
+"
+            ));
+        }
+        out.push('\n');
+    };
+    section(
+        "platform",
+        "mingw + the Windows Kits: what a compiler looks in for <unistd.h> and <windows.h> alike",
+        xcc::platform::platform_directories(),
+    );
+    section(
+        "windows sdk",
+        "the Visual Studio toolset + the Kits: what the SDK's own headers need, never mixed with mingw",
+        xcc::platform::windows_sdk_directories(),
+    );
+    section(
+        "windows kits",
+        "the Kits alone: the case the fallback headers exist for",
+        xcc::platform::windows_kits_directories(),
+    );
+    out.push_str(
+        "bridged headers (this compiler ships them, and they are read before the host's):
+",
+    );
+    out.push_str(&format!(
+        "  {}
+
+",
+        xcc::headers::bridges().join(" ")
+    ));
+    out.push_str(
+        "fallback headers (read only when neither this compiler nor the host has the name):
+",
+    );
+    out.push_str(&format!(
+        "  {}
+",
+        xcc::headers::fallbacks().join(" ")
+    ));
+    print!("{out}");
+}
+
 fn run(args: &Args, opt_level: u8) -> ExitCode {
     let [input] = args.inputs.as_slice() else {
         eprintln!("xcc: --run takes one source");

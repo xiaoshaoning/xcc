@@ -398,7 +398,12 @@ int main(void) {
 /// Skips on a machine without the SDK, saying so.
 #[test]
 fn a_program_that_includes_the_sdks_windows_h_runs() {
-    if !xcc::platform::platform_directories()
+    // **The SDK's search, not the general one.** `platform_directories()` lists mingw first (a
+    // compiler looking for `<unistd.h>`), so this guard said "yes" on a machine whose `windows.h`
+    // comes from mingw - and the test would then have exercised the *mingw* path while its name and
+    // its neighbours claim the SDK's. `windows_sdk_directories()` is the function that answers the
+    // question this test actually asks.
+    if !xcc::platform::windows_sdk_directories()
         .iter()
         .any(|path| path.join("windows.h").is_file())
     {
@@ -419,6 +424,46 @@ int main(void) {
     let output = run(xcc().arg(&source).arg("-o").arg(&exe));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(run(&mut Command::new(&exe)).status.code(), Some(7));
+}
+
+/// **`--print-search-dirs` answers the question every header bug turns on**: which directory, in
+/// which order, and which of this compiler's own copies shadows a host file.
+///
+/// The two searches are the point. `platform` lists mingw before the Kits - it answers "where is
+/// `<unistd.h>`" - while `windows sdk` lists the **toolset** before the Kits, because the SDK's
+/// headers need the toolset's `vcruntime.h` and must never be mixed with mingw's. That decision had
+/// no output at all until this flag, which is why a compiler reading the wrong `vcruntime.h` for a
+/// day was invisible to everybody but a test that had gone dark.
+#[test]
+fn the_search_directories_are_printed_in_the_order_they_are_searched() {
+    let output = run(xcc().arg("--print-search-dirs"));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = String::from_utf8_lossy(&output.stdout).into_owned();
+
+    let sdk = out
+        .split("windows sdk (")
+        .nth(1)
+        .expect("the SDK's own search is named");
+    let sdk = &sdk[..sdk.find("\n\n").expect("the section ends")];
+    // The toolset before the Kits, and the reason is not cosmetic: see `platform.rs`.
+    let toolset = sdk
+        .find("Microsoft Visual Studio")
+        .expect("the toolset is listed");
+    let kits = sdk.find("Windows Kits").expect("the Kits are listed");
+    assert!(
+        toolset < kits,
+        "the SDK search must ask the toolset before the Kits:
+{sdk}"
+    );
+
+    // This compiler's shipped copies are named, because "which `vcruntime.h` did it read" is a
+    // question about them.
+    assert!(out.contains("fallback headers"), "{out}");
+    assert!(out.contains("vcruntime.h"), "{out}");
+    assert!(out.contains("bridged headers"), "{out}");
+    assert!(out.contains("vadefs.h"), "{out}");
+    // And nothing was compiled: the flag is a question about the machine, not about a program.
+    assert_eq!(output.stderr.len(), 0, "{}", stderr(&output));
 }
 
 #[test]
