@@ -2552,24 +2552,13 @@ impl Parser<'_> {
         let unsigned = lower.contains('u');
         let longs = lower.matches('l').count();
         let digits = lower.trim_end_matches(['u', 'l']);
-        // Decimal, octal (`0`), hexadecimal (`0x`) and **binary (`0b`)** - C99 6.4.4.1p5 names the
-        // first three and every compiler on this platform has read the fourth for twenty years
-        // (GCC since 2001 as an extension, C23 now, and chibicc's Unicode tables are written in it).
-        // The radix also decides the *type*: a hex or binary constant may be unsigned where the same
-        // digits in decimal could not be.
-        let binary = digits.starts_with("0b");
-        let decimal =
-            !(digits.starts_with("0x") || binary || digits.len() > 1 && digits.starts_with('0'));
-        let parsed = if let Some(hex) = digits.strip_prefix("0x") {
-            u64::from_str_radix(hex, 16).ok()
-        } else if let Some(bits) = digits.strip_prefix("0b") {
-            u64::from_str_radix(bits, 2).ok()
-        } else if digits.len() > 1 && digits.starts_with('0') {
-            u64::from_str_radix(&digits[1..], 8).ok()
-        } else {
-            digits.parse::<u64>().ok()
-        };
-        let Some(bits) = parsed else {
+        // **The value and the radix come from one reader** (`literal::digits_value`), which is where
+        // `0b` lives: C99 6.4.4.1p5 names decimal, octal and hexadecimal, and every compiler on this
+        // platform has read binary for twenty years (GCC since 2001 as an extension, C23 formally,
+        // and chibicc's Unicode tables are written in it). The radix also decides the *type* - a hex
+        // or binary constant may be unsigned where the same digits in decimal could not be - and the
+        // preprocessor's `#if` asks the same function, so the two cannot disagree about ten again.
+        let Some((bits, decimal)) = crate::literal::digits_value(digits) else {
             self.error(
                 span,
                 format!("`{spelling}` is not an integer constant this front end reads"),

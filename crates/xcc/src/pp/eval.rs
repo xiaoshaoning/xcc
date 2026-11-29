@@ -110,13 +110,10 @@ pub(super) fn integer_literal(text: &str) -> Option<Value> {
     let lower = text.to_ascii_lowercase();
     let (digits, suffix) = split_suffix(&lower)?;
     let unsigned = suffix.contains('u');
-    let bits = if let Some(hex) = digits.strip_prefix("0x") {
-        u64::from_str_radix(hex, 16).ok()?
-    } else if digits.len() > 1 && digits.starts_with('0') {
-        u64::from_str_radix(&digits[1..], 8).ok()?
-    } else {
-        digits.parse::<u64>().ok()?
-    };
+    // **The same reader the parser uses** (`literal::digits_value`): `0b1010` is ten here because it
+    // is ten there. The two disagreed once - the parser learned binary literals and `#if` did not -
+    // and a literal that worked in a body was refused on the line above it.
+    let (bits, _decimal) = crate::literal::digits_value(digits)?;
     // A decimal constant that does not fit `intmax_t` is unsigned; a suffixed one always is.
     let signed = !unsigned && bits <= i64::MAX as u64;
     Some(Value { signed, bits })

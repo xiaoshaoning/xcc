@@ -117,6 +117,27 @@ int main(void) {
     assert_eq!(out.status.code(), Some(0));
     let printed = String::from_utf8_lossy(&out.stdout).replace("\r", "");
     assert_eq!(printed, "10 3 4294967295 11\n");
+
+    // **And the preprocessor reads it the same way.** `#if` has its own reader for integer text, and
+    // the two disagreed for exactly one commit: the parser learned `0b`, `#if` still refused
+    // `0b1010` as "not an integer constant that `#if` can use" - a literal that worked in a body was
+    // rejected on the line above it. Both call `literal::digits_value` now, and this asserts the
+    // agreement from the side a program sees.
+    let conditional = r#"#include <stdio.h>
+#define BITS 0b1010
+int main(void) {
+#if 0b1010 == 10
+    printf("%d %d\n", BITS, 1);
+#else
+    printf("disagreement\n");
+#endif
+    return 0;
+}
+"#;
+    let out = run_linked("binary-in-if", conditional, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let printed = String::from_utf8_lossy(&out.stdout).replace("\r", "");
+    assert_eq!(printed, "10 1\n");
 }
 
 /// **`__alignof` takes a type or an expression**, which is MSVC's spelling and not `_Alignof`'s.

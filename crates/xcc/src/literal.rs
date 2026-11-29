@@ -10,6 +10,32 @@
 ///
 /// `None` is not "zero": a multi-character constant (`'ab'`) has an implementation-defined value
 /// and is refused, and so is an escape that does not name a character. C99 6.4.4.4.
+/// The value of an integer constant's digits, and whether its radix is **decimal** - which is what
+/// decides the type C99 6.4.4.1p5 (as C23 extends it) gives it: a decimal constant has no unsigned
+/// type until `long long`, while `0x`, `0b` and octal ones may be unsigned.
+///
+/// **One function, because there were two and they disagreed.** The parser learned binary literals
+/// first, and the preprocessor's `#if` evaluator - which has its own reader for the same text - still
+/// refused `0b1010` as "not an integer constant that `#if` can use", so a literal that worked in a
+/// body was rejected on the line above it in the same file. The suffixes are split off by each
+/// caller, because the parser needs them for typing and `#if` needs only the value and the sign.
+pub(crate) fn digits_value(digits: &str) -> Option<(u64, bool)> {
+    let lower = digits.to_ascii_lowercase();
+    let value = if let Some(hex) = lower.strip_prefix("0x") {
+        u64::from_str_radix(hex, 16)
+    } else if let Some(binary) = lower.strip_prefix("0b") {
+        u64::from_str_radix(binary, 2)
+    } else if lower.len() > 1 && lower.starts_with('0') {
+        u64::from_str_radix(&lower[1..], 8)
+    } else {
+        lower.parse::<u64>()
+    };
+    let decimal = !(lower.starts_with("0x")
+        || lower.starts_with("0b")
+        || (lower.len() > 1 && lower.starts_with('0')));
+    value.ok().map(|value| (value, decimal))
+}
+
 pub fn character_constant(spelling: &str) -> Option<i64> {
     // The prefix says what the value's *type* is, which the caller decides; the value is the
     // character's code point whatever the prefix - and `'é'` in a UTF-8 source is one character

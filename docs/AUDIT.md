@@ -786,6 +786,35 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M136 - 2026-11-25 - the literal with two readers, one of which learned later
+
+Review of the binary-literal commit. The feature was right and **incomplete in the way that matters**: there are two readers
+of integer text in this compiler, and only one of them learned `0b`.
+
+```
+int x = 0b1010;          accepted
+#if 0b1010 == 10         error: `0b1010` is not an integer constant that `#if` can use
+```
+
+The same literal, in the same translation unit, on the line above. The preprocessor's `#if` evaluator (`pp/eval.rs`) had its
+own `0x`/octal/decimal chain, and the parser's (`parse/expr.rs`) had another - the "fact written down twice" pattern this
+project has now met five times, here with the extra sting that the two copies are *used together* in every real file.
+
+**One reader now**: `literal::digits_value(digits) -> Option<(u64, decimal)>` answers the value and the radix (which is what
+decides the type: a hex or binary constant may be unsigned where the same digits in decimal could not be). The parser splits
+suffixes off for typing and asks for the value; `#if` splits its own and asks for the same value. Two callers, one parse.
+
+The test grew a second half that has nothing to do with the parser: `#if 0b1010 == 10` inside a program that prints which
+branch it took. Mutating `eval.rs` back to its own chain fails it with the original diagnostic, so the agreement is pinned from
+the side a program sees rather than from a unit test of one function.
+
+**And one slip of my own while making the change, kept in the record because it is the same class**: my first edit to
+`eval.rs` called a `suffix_digits` helper that does not exist - I had invented it while writing the replacement - and the
+compiler caught it in one build. The temptation was to add the helper; the right answer was to notice that `split_suffix` had
+already done that work.
+
+219 unit, 58 parser, 62 exe, 37 CLI, 5 hostile, 17 real, 6 x64; differential 417 ran / 0 mismatched; fmt and clippy clean.
+
 ### M135 - 2026-11-25 - the compiler that is a Unix program, and the two gaps it still found
 
 Next was "compile a C compiler": **chibicc** at `D:/Projects/github/chibicc`, ~8 900 lines of C11, self-hosting. The measurement
