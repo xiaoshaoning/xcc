@@ -54,8 +54,15 @@ jobs:
           # *here*. Printed and not asserted: a runner with the SDK and no IDE is a legitimate
           # environment (that is what the Kits plus an empty `Microsoft Visual Studio` looks like),
           # and what matters is knowing which branch CI is on rather than insisting on one.
-          ls "/c/Program Files/Microsoft Visual Studio/2022" 2>/dev/null || echo "no toolset root under Program Files"
-          ls "/c/Program Files (x86)/Microsoft Visual Studio/2022" 2>/dev/null || echo "no toolset root under Program Files (x86)"
+          # `::notice::` because a job log needs repository admin to read and an annotation does
+          # not: this is the one fact about the runner that the suite cannot report on a green run.
+          for root in "/c/Program Files" "/c/Program Files (x86)"; do
+            if [ -d "$root/Microsoft Visual Studio/2022" ]; then
+              echo "::notice::toolset root $root/Microsoft Visual Studio/2022: $(ls "$root/Microsoft Visual Studio/2022" | tr "\n" " ")"
+            else
+              echo "::notice::no toolset root under $root"
+            fi
+          done
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
