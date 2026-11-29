@@ -1189,7 +1189,14 @@ ambition. Nothing here starts before M6 is solid, and nothing here may change th
       arguments; it now matches clang's. The suite stops in `main.lua` at `getoutput` - **and a clang build stops at
       the same line with the same error**, because those tests need a Unix-like shell. Not ours to fix.
 - [ ] `back-x64` shrinking, round six: **jump tables for `switch`**, which is the one item in this
-      list nobody has measured, and the passes below on machine code rather than `cir`. The other two
+      list nobody has measured, and the passes below on machine code rather than `cir`. **Two
+      measurements have since said the local opportunities are gone**: an encoder no-op sweep found
+      ~1% (`arith $0`, now emitted as nothing - see `docs/AUDIT.md` M126), and the copies that were
+      the candidate for a coalescing pass turn out to be **93% ABI-forced** - a move per argument
+      into `rcx`/`rdx`/`r8`/`r9`, or through `rax` (M127). Coalescing could remove 7% of them, ~0.9%
+      of code bytes. The remaining win is the *seam*: allocate arguments into their fixed registers
+      instead of moving them there afterwards. Do not start it without a benchmark that pays for it
+      - today that is the sqlite query at 1.46x. The other two
       things this item used to name are settled and must not be re-proposed: jump shortening was
       measured at **405 bytes (0.3%)** and interval splitting at **125 spill accesses, 81 loads and 44
       stores, about 625 bytes (1.0%)** - see the dropped list below, where both now live with their

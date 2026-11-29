@@ -786,6 +786,40 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M127 - 2026-11-25 - the 20% that is the calling convention
+
+The measurement that was going to justify a coalescing pass. It ends the code-size arc instead.
+
+```
+reg-to-reg copies                                     492
+  into or out of an argument register (rcx,rdx,r8,r9) 357
+  into or out of rax                                  173
+  into or out of rsp or rbp                             0
+  adjacent to a call (argument setup)                 135
+  forced by any of those (union)                      457   (93%)
+  **coalescible in principle**                          35   (7%)
+     of those, source dead within 7 instructions           1
+```
+
+**The copies are the calling convention's, not the allocator's slack.** 93% of them put a value into `rcx`, `rdx`, `r8` or
+`r9` for a call, or into and out of `rax` for a return or a division - registers an allocator may not choose. A coalescing
+pass can only help the 35 that remain (7% of copies, about 0.9% of code bytes), and of those the source is dead soon enough
+to merge in **one**.
+
+So the number this arc was chasing - "`mov reg,reg` is 24.9% of instructions" - was right and the conclusion was wrong: it is
+not waste to be collected. It is the cost of a code generator that emits **one explicit move per argument** and lets the
+allocator work around it, which is what a naive lowering does and what a real one avoids by allocating into the fixed
+register in the first place (pre-coloured registers, argument-aware selection). That is a redesign of the seam between
+`lower.rs` and `regalloc.rs`, not a pass, and it is the shape ADR-008 already calls the long arc.
+
+**Two measurements in a row have now said "not worth it" for different reasons**: the earlier one found the corpus
+case measuring `clang`'s constant folder, and this one finds our own copies measuring the ABI. Together they say the
+honest position is: 1.62x `-O0` and 2.24x `-O2` on sqlite, 3.113x on the corpus, and **no cheap pass left**. The next step in
+this direction is the seam, not another pass - and it should not be started without a benchmark that pays for it, which today
+is the sqlite query at 1.46x.
+
+219 unit, 58 parser, 61 exe, 36 CLI, 6 x64; fmt and clippy clean.
+
 ### M126 - 2026-11-25 - the measurement that was wrong in three rows of four
 
 The code-size arc's first step was going to be three encoder no-ops - `mov r,r`, `lea 0x0`, `arith $0` - worth "3.9%" by my
