@@ -1368,10 +1368,26 @@ children took sqlite from **20 096 ms to 4 387 ms** (`optimise`: 15 344 -> 1 364
 generated series too, measured A/B in one sitting: 686 -> 562 ms at n = 2 000, 24 153 -> 22 676 at n = 32 000. sqlite is
 now **4.4 s against clang's 2.2 s**.
 
-**The next target, from the same instrument.** At n = 32 000 the *back end* is **77%** of the run (15 573 ms of 20 210),
-and the per-function cost still grows 281 -> 709 ms/1 000 over that range - so the remaining superlinearity is in lowering,
-register allocation or encoding, not in the passes. sqlite does not show it (its stages are balanced at 32/6/31/32), which
-is why one file cannot find it: the synthetic series is what exposes a per-function constant that is large *and* growing.
+**The next target, from the same instrument, and it has been split once more.** At n = 32 000 the back end is 77% of the
+run, and scratch timers put **lowering** at 3 424-5 128 ms against `coff`'s 748-1 070 (allocation 284 + encoding 438). The
+per-function cost of lowering across the series:
+
+```
+  n         lower     per function   coff
+ 2 000       38 ms     19 us          63 ms
+ 8 000      309 ms     39 us         281 ms
+16 000    1 116 ms     70 us         479 ms
+32 000    5 128 ms    160 us       1 070 ms
+```
+
+Per-function cost doubling on each doubling of n: an exponent near 1.5 between 2k and 8k, near 2.0 between 8k and 32k. And
+**100 functions lower in 0 ms** (the same code, tiny), so it is not a constant per function: it is a term in the number of
+functions.
+
+**What is not established**: whether that term is a loop of ours that is quadratic in *functions*, or the Windows heap
+degrading as the module's live allocations grow. The experiment that separates them is one file: **32 000 functions with ten
+times the instructions each** - if the cost per function stays where it is, it is allocation and heap; if it grows with the
+instructions, it is our loops. sqlite cannot answer it, because it has 2 000 functions and lowers in 213 ms.
 
 **The instrument, for the record.** A `--time-report` flag (clang's `-ftime-report`, same convention) printing
 per-stage wall times for preprocess / parse / CIR passes / lower / regalloc / encode / object. It has to be a flag and not

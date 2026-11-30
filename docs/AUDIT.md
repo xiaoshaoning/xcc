@@ -786,6 +786,37 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M158 - 2026-11-28 - lowering's quadratic, split and then left named
+
+`M157` left the back end at 77% of the synthetic series. Scratch timers inside it - around `lower::lower` and around
+`regalloc::allocate` / `encode::function` inside `coff::assemble` - gave the split, and it is **lowering**:
+
+```
+  n         lower     per function   coff (alloc + encode)
+ 2 000       38 ms     19 us          63 ms
+ 8 000      309 ms     39 us         281 ms
+16 000    1 116 ms     70 us         479 ms
+32 000    5 128 ms    160 us       1 070 ms
+```
+
+Per-function cost **doubles on each doubling of n** - exponent 1.5 between 2 000 and 8 000, 2.0 between 8 000 and 32 000 -
+while 100 functions lower in **0 ms**. So it is not a per-function constant: it is a term in the *number* of functions.
+
+**And that is where the instrumentation stops being able to say more.** A term quadratic in function count can be a loop of
+ours that touches every function per function, or the Windows heap degrading as the module's live allocations grow - and
+those two look identical from a stopwatch. The experiment that separates them is one file: 32 000 functions with ten times
+the instructions each. If the per-function cost stays put, it is allocation and the heap; if it rises with the instructions,
+it is our loops. Written into `PLAN.md` rather than guessed at, and the scratch timers were reverted before the commit
+because a second instrument belongs beside the first only when it is needed again.
+
+What this round is worth, measured: `sqlite3.c` **20 096 -> 4 387 ms** (`mem2reg`'s per-slot scan, `M157`), and the
+generated series 686 -> 562 ms at n = 2 000. What it leaves: a quadratic in lowering that fires only for translation units
+an order of magnitude larger than anything in the fixtures - sqlite is 2 000 functions and lowers in 213 ms - and a named
+experiment instead of a hypothesis.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M157 - 2026-11-28 - the pass that scanned the function once per local
 
 `M155` measured a shape - per-function cost growing 2.3x over a 16x range - and refused to guess at the cause. The
