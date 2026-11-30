@@ -43,6 +43,15 @@ struct Args {
     #[arg(long = "explain")]
     explain: bool,
 
+    /// Print how long each stage of the compilation took, to stderr, and compile as usual.
+    ///
+    /// Not a mode of its own: it observes a compile the way `clang -ftime-report` does, so it
+    /// composes with `-c`, `-o` and a link. The stages are the pipeline's own boundaries -
+    /// preprocess, parse, the `cir` passes, and everything the back end does - because a total is
+    /// what `time` already gives you and the *stage* is what a compiler's speed question is about.
+    #[arg(long = "time-report")]
+    time_report: bool,
+
     /// Print every directory this compiler will search for a header, in the order it searches them,
     /// and exit - the answer to "which `windows.h` did it read?", which nothing used to answer.
     ///
@@ -378,6 +387,9 @@ fn compile_command_line() -> ExitCode {
                         xcc::render_all(artifact.diagnostics(), &[source], format)
                     );
                 }
+                if args.time_report {
+                    report_timings(&compiler);
+                }
             }
             Err(diagnostics) => {
                 eprintln!("{}", diagnostics.render(format));
@@ -477,6 +489,9 @@ fn link(args: &Args, format: xcc::Format, opt_level: u8) -> ExitCode {
                             eprintln!("xcc: cannot write {}: {error}", depfile.display());
                             return ExitCode::from(2);
                         }
+                    }
+                    if args.time_report {
+                        report_timings(&compiler);
                     }
                     ExitCode::SUCCESS
                 }
@@ -591,6 +606,44 @@ fn dos16(args: &Args) -> ExitCode {
 /// The exit is `std::process::exit`, not a returned `ExitCode`: `main`'s `int` is the whole
 /// status on Windows, and truncating it to a byte would make a comparison with a real executable
 /// wrong for a program that returns more than 255.
+/// What `--time-report` prints: the four stages, their share of the total, and the total.
+///
+/// To stderr, because stdout is the program's - `-E` prints tokens there - and because a report is a
+/// note about the run, not one of its outputs.
+///
+/// **The unit is chosen by the total**, not fixed: a small file's stages are sub-millisecond, and a
+/// table that printed `0 ms` beside `26%` would be two columns disagreeing about the same quantity.
+/// Below ten milliseconds the report is in microseconds and says so in the header.
+fn report_timings(compiler: &Compile) {
+    let timings = compiler.timings();
+    let total = timings.total();
+    let micros = total < std::time::Duration::from_millis(10);
+    let (unit, scale) = if micros {
+        ("us", 1u128)
+    } else {
+        ("ms", 1_000u128)
+    };
+    let amount = |value: std::time::Duration| value.as_micros() / scale;
+    let share = |value: std::time::Duration| {
+        if total.is_zero() {
+            String::from("-")
+        } else {
+            format!("{:.0}%", 100.0 * value.as_secs_f64() / total.as_secs_f64())
+        }
+    };
+    let rows = [
+        ("preprocess", timings.preprocess),
+        ("parse", timings.parse),
+        ("optimise", timings.optimise),
+        ("back end", timings.back_end),
+    ];
+    eprintln!("{:<12} {:>8} {:>6}", "stage", unit, "share");
+    for (name, value) in rows {
+        eprintln!("{name:<12} {:>8} {:>6}", amount(value), share(value));
+    }
+    eprintln!("{:<12} {:>8}", "total", amount(total));
+}
+
 /// What `--print-search-dirs` prints: the three searches, in the order each one searches, and the
 /// header names this compiler's own copies shadow or stand in for.
 ///

@@ -1360,7 +1360,20 @@ factor - but algorithm and memory locality produce the same curve over this rang
 module-wide pass with a name that suggests it - is a worklist over a `HashMap`, which is linear on inspection. That is the
 weakest kind of evidence this document allows, and it is written here as "looks linear" rather than "is not it".
 
-**The next step, named rather than guessed.** A `--time-report` flag (clang's `-ftime-report`, same convention) printing
+**Answered, and fixed.** `--time-report` is built (`M157`): preprocess, parse, optimise, back end. On `sqlite3.c` the
+`cir` passes were **76%** of the compile, and inside them `mem2reg` alone was **10.7 s** - because `plan_slot` walked
+every instruction of the function once *per slot*, and then rebuilt the dominance frontier once per slot, both of them
+the function's facts rather than the slot's. Indexing the slots once and hoisting the frontier and the dominator tree's
+children took sqlite from **20 096 ms to 4 387 ms** (`optimise`: 15 344 -> 1 364), and the same code is faster on the
+generated series too, measured A/B in one sitting: 686 -> 562 ms at n = 2 000, 24 153 -> 22 676 at n = 32 000. sqlite is
+now **4.4 s against clang's 2.2 s**.
+
+**The next target, from the same instrument.** At n = 32 000 the *back end* is **77%** of the run (15 573 ms of 20 210),
+and the per-function cost still grows 281 -> 709 ms/1 000 over that range - so the remaining superlinearity is in lowering,
+register allocation or encoding, not in the passes. sqlite does not show it (its stages are balanced at 32/6/31/32), which
+is why one file cannot find it: the synthetic series is what exposes a per-function constant that is large *and* growing.
+
+**The instrument, for the record.** A `--time-report` flag (clang's `-ftime-report`, same convention) printing
 per-stage wall times for preprocess / parse / CIR passes / lower / regalloc / encode / object. It has to be a flag and not
 a test: a timing in CI is a gate whose result depends on the runner, which this project has already rejected once. With the
 stage named, the fix is either an algorithm (worth doing) or a constant (worth recording).

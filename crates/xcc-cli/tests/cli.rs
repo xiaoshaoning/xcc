@@ -484,6 +484,38 @@ fn the_search_directories_are_printed_in_the_order_they_are_searched() {
     );
 }
 
+/// **`--time-report` observes a compile and changes nothing about it.** The flag exists because a
+/// total is what `time` already gives you while a compiler's speed question is about the *stage* -
+/// and it is not a mode of its own, so `-c` and `-o` still work, the object is still written, and
+/// the report goes to stderr where a program's own output cannot be confused with it.
+#[test]
+fn the_time_report_names_every_stage_and_still_writes_the_object() {
+    let temp = Temp::new("time-report");
+    let source = temp.write(
+        "t.c",
+        "int main(void) { return 0; }
+",
+    );
+    let exe = temp.path().join("t.obj");
+    let output = run(xcc()
+        .arg("--time-report")
+        .arg("-c")
+        .arg("-o")
+        .arg(&exe)
+        .arg(&source));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let said = stderr(&output);
+    for stage in ["preprocess", "parse", "optimise", "back end", "total"] {
+        assert!(
+            said.contains(stage),
+            "the report does not name `{stage}`:
+{said}"
+        );
+    }
+    // The compile still happened: a report is an observation, not a mode.
+    assert!(exe.is_file(), "the object was not written");
+}
+
 #[test]
 fn a_static_function_nothing_reaches_cannot_fail_the_link() {
     let temp = Temp::new("dead-static");

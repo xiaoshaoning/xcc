@@ -51,7 +51,7 @@ mod symtab;
 mod types;
 
 pub use back::jit::Jit;
-pub use compile::{Artifact, Compile};
+pub use compile::{Artifact, Compile, Timings};
 pub use diag::{Diagnostic, Diagnostics, Severity, Span};
 pub use intern::{Interner, Symbol};
 pub use lex::{lex, Lexed, Prepared, Token, TokenKind};

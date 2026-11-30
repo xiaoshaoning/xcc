@@ -4,6 +4,7 @@ use crate::diag::{Diagnostic, Diagnostics, Severity, Span};
 use crate::options::Options;
 use crate::pp::{self, Includes};
 use crate::source::SourceFile;
+use std::time::{Duration, Instant};
 
 /// What a successful compilation produced.
 #[derive(Debug, Clone)]
@@ -107,6 +108,40 @@ struct Outcome {
 pub struct Compile {
     options: Options,
     includes: Box<dyn Includes>,
+    /// Filled by the last compilation - or, for a link, summed over its units. Always recorded:
+    /// eight `Instant::now()` calls are nothing against a compile, and a knob that arms them would
+    /// be a decision the caller has to make before it can ask how long something took.
+    timings: Timings,
+}
+
+/// **How long each stage took**, for `--time-report` - and the reason it exists is a measurement
+/// that could not be finished without it: this compiler was timed for the first time in `M155` and
+/// its per-function cost grew 2.3x over a 16x size range, which is the shape of a bad algorithm and
+/// equally the shape of a working set leaving the cache. Distinguishing those needs the stage, not
+/// the total, and guessing at the stage is what this project keeps refusing to do.
+///
+/// Four stages and not six: they are the boundaries the pipeline already has (`preprocess`, `parse`,
+/// `optimise`, and everything the back end does). Splitting the back end further would mean timing
+/// inside it, which is a second instrument - worth building when this one says the back end is where
+/// the time goes, and not before.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Timings {
+    /// Tokens and directives.
+    pub preprocess: Duration,
+    /// Declarations, types, and `cir`.
+    pub parse: Duration,
+    /// The `cir` passes.
+    pub optimise: Duration,
+    /// Lowering, register allocation, encoding and the object's own bytes.
+    pub back_end: Duration,
+}
+
+impl Timings {
+    /// Sum of the stages. Never asserted against a stopwatch in a test: a timing in CI is a gate
+    /// whose result depends on the runner, which this project has already rejected once.
+    pub fn total(&self) -> Duration {
+        self.preprocess + self.parse + self.optimise + self.back_end
+    }
 }
 
 impl Compile {
@@ -118,6 +153,7 @@ impl Compile {
         Self {
             options,
             includes: Box::new(crate::headers::Headers::new(Box::new(()))),
+            timings: Timings::default(),
         }
     }
 
@@ -129,7 +165,15 @@ impl Compile {
         Self {
             options,
             includes: Box::new(crate::headers::Headers::new(includes)),
+            timings: Timings::default(),
         }
+    }
+
+    /// **How long the last compilation took, stage by stage.** A link sums its units: a link
+    /// compiles the program and the runtime through one pipeline, and a caller asking how long that
+    /// took means the whole of it, not the last unit in the loop.
+    pub fn timings(&self) -> Timings {
+        self.timings
     }
 
     /// The options this compiler was made with.
@@ -208,12 +252,16 @@ impl Compile {
         }
 
         // Phases 1 and 2, tokens, and the directives that exist so far.
+        let started = Instant::now();
         let mut preprocessed = self.preprocess(name, source)?;
+        self.timings.preprocess += started.elapsed();
         let sources = preprocessed.files.clone();
         diagnostics.extend(preprocessed.diagnostics.clone());
 
         // Declarations and their types: the first slice of M3.
+        let started = Instant::now();
         let parsed = crate::parse::parse(&mut preprocessed, &self.options.budgets);
+        self.timings.parse += started.elapsed();
         let failed = parsed.diagnostics.iter().any(Diagnostic::is_error);
         diagnostics.extend(parsed.diagnostics);
         if failed {
@@ -227,9 +275,10 @@ impl Compile {
         // out, so an object and a JIT run the same code (M10). A pass that breaks a function is a
         // compiler bug, so it says so rather than blaming the source.
         let mut module = parsed.module;
-        if let Err((function, broken)) =
-            crate::cir::pass::optimise(&mut module, preprocessed.names())
-        {
+        let started = Instant::now();
+        let optimised = crate::cir::pass::optimise(&mut module, preprocessed.names());
+        self.timings.optimise += started.elapsed();
+        if let Err((function, broken)) = optimised {
             diagnostics.push(
                 // Neither layer is named: `optimise` verifies the front end's `cir` before its first
                 // pass, so this covers both, and the function is named either way. The message says
@@ -425,6 +474,7 @@ impl Compile {
         // file, and skipping the back end when the function list was empty wrote a zero-byte object
         // whose symbols then "did not exist" at link time. There is one path, and it handles both.
         let explained;
+        let started = Instant::now();
         let object = match crate::back::object(&module, preprocessed.names(), explain, opt_level) {
             Ok(lowered) => {
                 explained = explain.then(|| crate::explain::render(&lowered.explained, &sources));
@@ -450,6 +500,7 @@ impl Compile {
                 return Err(Diagnostics::new(items, sources));
             }
         };
+        self.timings.back_end += started.elapsed();
         let items = truncate_diagnostics(diagnostics, &self.options);
         let dependencies = dependencies(sources.iter().map(|file| file.name().to_owned()));
         Ok(Outcome {

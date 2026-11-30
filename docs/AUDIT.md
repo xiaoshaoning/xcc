@@ -786,6 +786,44 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M157 - 2026-11-28 - the pass that scanned the function once per local
+
+`M155` measured a shape - per-function cost growing 2.3x over a 16x range - and refused to guess at the cause. The
+instrument it named is now built: `--time-report` prints preprocess / parse / optimise / back end, from `Compile::timings`
+(always recorded; eight `Instant::now()` calls are nothing against a compile, and a knob that armed them would be a
+decision a caller has to make before asking how long something took). It is an *observation*, not a mode: `-c`, `-o` and a
+link all still work, and the report goes to stderr.
+
+**It answered immediately, and not where the guess was.** The `cir` passes are 76% of sqlite - and inside them, scratch
+instrumentation put 10.7 s of 19 s in `mem2reg`. The cause is one line of shape: `plan_slot` walked **every instruction of
+the function** to find the loads and stores of **one slot**, and `run` called it once per slot - so a function with fifty
+locals was scanned fifty times. A second, same-shaped cost sat beside it: `dominance_frontiers` was rebuilt per slot, though
+it is the function's fact, not the slot's.
+
+One index built in a single pass (`slot_uses`) plus the frontier and the dominator tree's children hoisted out of the loop:
+
+```
+sqlite3.c    total 20 096 ms -> 4 387 ms      optimise 15 344 -> 1 364
+              (clang -c on the same file: 2 173 ms)
+```
+
+**And the first version of that fix was worse than the code it replaced**, which is worth keeping: hoisting the frontier
+above the loop made *every* function pay for it, including the majority with no promotable slot, and small functions went
+from 544 to 3 297 ms at n = 2 000. The frontier is quadratic in blocks; an early return for a function with no candidate
+slot is what makes the hoist pay for itself.
+
+Then the A/B that settled the rest: my build measured 22 676 ms at n = 32 000 against a remembered 20 086, which read as a
+regression - so the original commit was rebuilt and measured in the same sitting, at **24 153 ms**. The remembered number
+came from before the machine's state changed; the new code is faster at both sizes (686 -> 562 at n = 2 000). Two variables
+again, and this time the A/B was run instead of the story being believed.
+
+**What is next is now named by data rather than by intuition**: at n = 32 000 the *back end* is 77% of the run (15 573 of
+20 210 ms), and the per-function cost still grows 281 -> 709 ms/1 000 across the range - so lowering, allocation or encoding
+has the remaining superlinearity. sqlite's stages are balanced (32/6/31/32), which is why one big file could not find it.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, **39 CLI** (+1), 5 hostile, 6 x64, 1 pp gate, 1 differential (418
+ran), 4 bcc20-sys; fmt and clippy clean.
+
 ### M155 - 2026-11-28 - the compiler timed for the first time, and three harnesses that lied
 
 The project measures code size, behaviour and correctness, and had never measured **time**. First measurement:

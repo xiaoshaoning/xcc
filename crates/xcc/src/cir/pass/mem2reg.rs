@@ -52,9 +52,24 @@ pub fn run(func: &mut Func, types: &crate::types::Types) -> usize {
     let used = used_values(func);
     let chains = address_chains(func);
     let escaped = escaping_slots(func, &chains);
+    // **The frontier is quadratic in blocks, so it is built only for a function that has something
+    // to promote.** Most functions in a big translation unit have no promotable slot at all, and
+    // hoisting the frontier above this check made every one of them pay for a pass they skip - the
+    // first version of this change measured *worse* than the code it replaced on small functions
+    // (544 ms became 3 297 at n = 2 000) while still winning on sqlite. The early return is what
+    // makes both true at once.
+    let candidates: Vec<Value> = slots_of(func)
+        .into_iter()
+        .filter(|slot| !escaped.contains(slot))
+        .collect();
+    if candidates.is_empty() {
+        return 0;
+    }
     let tree = func.dominator_tree();
     let successors = successors_of(func);
 
+    let frontiers = dominance_frontiers(func, &tree);
+    let children = children_of(func, &tree);
     let shape = Shape {
         func,
         types,
@@ -62,13 +77,20 @@ pub fn run(func: &mut Func, types: &crate::types::Types) -> usize {
         used: &used,
         tree: &tree,
         successors: &successors,
+        frontiers: &frontiers,
+        children: &children,
     };
+    // **One scan for every slot, not one scan per slot.** `plan_slot` used to walk the function's
+    // whole instruction list to find the loads and stores of *one* slot, and `run` called it once
+    // per slot - so a function with fifty locals was scanned fifty times. That is the quadratic the
+    // first timing measurement found: 10.7 s of `sqlite3.c`'s 19 s, in a pass that is otherwise
+    // linear. The index costs one pass and holds the same two facts per slot.
+    let uses = slot_uses(func, &chains);
+    let empty = SlotUse::default();
     let mut plans: Vec<Plan> = Vec::new();
-    for slot in slots_of(func) {
-        if escaped.contains(&slot) {
-            continue;
-        }
-        if let Some(plan) = plan_slot(&shape, slot) {
+    for slot in candidates {
+        let uses = uses.get(&slot).unwrap_or(&empty);
+        if let Some(plan) = plan_slot(&shape, slot, uses) {
             if !plan.replace.is_empty() {
                 plans.push(plan);
             }
@@ -105,40 +127,35 @@ struct Shape<'a> {
     used: &'a HashSet<Value>,
     tree: &'a [Option<Block>],
     successors: &'a HashMap<Block, Vec<Block>>,
+    /// The dominance frontier of every block, computed **once per function**: it depends on the
+    /// block graph and the dominator tree, not on which slot is being planned, and building it per
+    /// slot was the second quadratic this pass had - the frontier walk is quadratic in blocks, and
+    /// sqlite's larger functions have hundreds.
+    frontiers: &'a HashMap<Block, HashSet<Block>>,
+    /// The dominator tree's children, once, for the same reason.
+    children: &'a HashMap<Block, Vec<Block>>,
 }
 
-fn plan_slot(shape: &Shape<'_>, slot: Value) -> Option<Plan> {
+fn plan_slot(shape: &Shape<'_>, slot: Value, uses: &SlotUse) -> Option<Plan> {
     let Shape {
         func,
         types,
         chains,
         used,
-        tree,
+        // `tree` is the shape's, but nothing in a slot's plan reads it directly any more: the two
+        // facts that did - the frontier and the tree's children - arrive computed.
+        tree: _,
         successors,
+        frontiers,
+        children,
     } = *shape;
     // The slot's value is a *pointer* to the object it holds: the type a load produces and a
     // store takes is what the pointee is.
     let ty = types.pointee(func.value(slot).ty);
-    let mut stores: HashMap<Block, Value> = HashMap::new();
-    let mut loads: Vec<(Block, Value, Value)> = Vec::new(); // block, result, address of the slot
-    for (index, block) in func.blocks.iter().enumerate() {
-        let here = Block(index as u32);
-        for inst in &block.insts {
-            match inst {
-                Inst::Store { address, value, .. }
-                    if chains.get(address).copied() == Some(slot) =>
-                {
-                    stores.insert(here, *value);
-                }
-                Inst::Load {
-                    result, address, ..
-                } if chains.get(address).copied() == Some(slot) => {
-                    loads.push((here, *result, *address));
-                }
-                _ => {}
-            }
-        }
-    }
+    // The slot's stores and loads, already found: this function used to walk every instruction of
+    // the function for each slot, which is the quadratic `run`'s comment describes.
+    let stores = &uses.stores;
+    let loads = &uses.loads;
     if stores.is_empty() || loads.is_empty() {
         return None;
     }
@@ -151,8 +168,8 @@ fn plan_slot(shape: &Shape<'_>, slot: Value) -> Option<Plan> {
         return None;
     }
 
-    // 1. Where the values meet: the iterated dominance frontier of the store blocks.
-    let frontiers = dominance_frontiers(func, tree);
+    // 1. Where the values meet: the iterated dominance frontier of the store blocks - the frontier
+    //    itself came in with the shape, because it is the function's fact rather than this slot's.
     let mut phis: HashSet<Block> = HashSet::new();
     let mut worklist: Vec<Block> = stores.keys().copied().collect();
     let mut queued: HashSet<Block> = worklist.iter().copied().collect();
@@ -173,7 +190,6 @@ fn plan_slot(shape: &Shape<'_>, slot: Value) -> Option<Plan> {
     //    is the value of the last store that dominates it, exactly what C says. A dataflow
     //    fixpoint over predecessors cannot answer this: a loop's back edge would have to know the
     //    loop's own value to compute it.
-    let children = children_of(func, tree);
     let mut values: Vec<Current> = Vec::new();
     let mut replace: HashMap<Value, Current> = HashMap::new();
     let mut incoming: HashMap<(Block, Block), Current> = HashMap::new();
@@ -340,6 +356,45 @@ pub fn count_memory(func: &Func) -> usize {
 }
 
 /// The stack slots of the function.
+/// Every slot's stores and loads, in instruction order, found in one pass over the function.
+///
+/// A store is keyed by block and the last write in a block wins - the order the scan below keeps,
+/// which is the order the per-slot scan it replaced used. A load keeps its block, result and the
+/// address it read, because the rename wants all three.
+#[derive(Default)]
+struct SlotUse {
+    stores: HashMap<Block, Value>,
+    loads: Vec<(Block, Value, Value)>,
+}
+
+fn slot_uses(func: &Func, chains: &HashMap<Value, Value>) -> HashMap<Value, SlotUse> {
+    let mut uses: HashMap<Value, SlotUse> = HashMap::new();
+    for (index, block) in func.blocks.iter().enumerate() {
+        let here = Block(index as u32);
+        for inst in &block.insts {
+            match inst {
+                Inst::Store { address, value, .. } => {
+                    if let Some(slot) = chains.get(address).copied() {
+                        uses.entry(slot).or_default().stores.insert(here, *value);
+                    }
+                }
+                Inst::Load {
+                    result, address, ..
+                } => {
+                    if let Some(slot) = chains.get(address).copied() {
+                        uses.entry(slot)
+                            .or_default()
+                            .loads
+                            .push((here, *result, *address));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    uses
+}
+
 fn slots_of(func: &Func) -> Vec<Value> {
     func.blocks
         .iter()
