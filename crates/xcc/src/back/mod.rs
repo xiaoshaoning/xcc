@@ -1403,7 +1403,7 @@ mod tests {
             // nothing reaches lives in `cir::pass::unused`, and an object built without the passes
             // is an object the compiler never writes.
             let mut module = parsed.module;
-            crate::cir::pass::optimise(&mut module, preprocessed.names())
+            let _ = crate::cir::pass::optimise(&mut module, preprocessed.names())
                 .unwrap_or_else(|(_, broken)| panic!("{}", broken.message));
             object(&module, preprocessed.names(), false, 2)
                 .expect("lowering works")

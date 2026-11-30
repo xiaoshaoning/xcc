@@ -126,6 +126,7 @@ mod tests {
         let mut module = parsed.module;
         let names = preprocessed.names().clone();
         let changes = super::super::optimise(&mut module, &names)
+            .map(|(changes, _)| changes)
             .unwrap_or_else(|(_, broken)| panic!("{}", broken.message));
         (dump(&module, preprocessed.names()), changes)
     }

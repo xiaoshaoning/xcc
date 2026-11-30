@@ -786,6 +786,43 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M165 - 2026-11-28 - the instrument that had been written twice and thrown away twice
+
+`M157` timed the passes with a scratch patch to find that `mem2reg` was 10.7 s of sqlite's 19, and `M158` timed the back end
+the same way to find lowering. Both patches were reverted, on the reasoning that "a second instrument belongs beside the
+first when it is needed again". It was needed again the following session, which is the answer: **a scratch instrument used
+twice is an instrument to ship.**
+
+`Timings` keeps its four stages and the passes now carry six rows of their own (`PassTimes`), measured where each pass is
+already *named* - `checked(func, types, "fold", ...)` is told its own name for the verifier's message, so the timing rides
+that handle rather than a parallel list of six strings that could drift from it. `--time-report` prints them indented under
+their total:
+
+```
+stage              ms  share
+preprocess       1276    30%
+parse             225     5%
+passes           1257    30%
+back end         1429    34%
+  unused           10     0%
+  prune           141     3%
+  mem2reg         487    12%
+  truth           165     4%
+  fold            182     4%
+  dce             271     6%
+total            4189
+```
+
+**`mem2reg` at 487 ms is the fix of `M157` still holding** - it was 10.7 s before the per-slot scan went - and the rows are
+what turn "the passes are 30% of sqlite" into "this one pass is 12% and these five are the rest".
+
+Two things the change forced, both worth knowing: `optimise` now returns `(Changes, PassTimes)`, and `Timings::total()`
+sums the rows instead of a single `optimise` field - one place decides what the stage costs, and it is the rows. Three test
+helpers that only wanted `Changes` say so with `.map(|(changes, _)| changes)`, which reads as what they mean.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M164 - 2026-11-28 - the word "unmodified", which was not
 
 Review of the fifteenth fixture, and its own README was wrong about the one property a vendored file has to have.

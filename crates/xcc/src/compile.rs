@@ -120,18 +120,20 @@ pub struct Compile {
 /// equally the shape of a working set leaving the cache. Distinguishing those needs the stage, not
 /// the total, and guessing at the stage is what this project keeps refusing to do.
 ///
-/// Four stages and not six: they are the boundaries the pipeline already has (`preprocess`, `parse`,
-/// `optimise`, and everything the back end does). Splitting the back end further would mean timing
-/// inside it, which is a second instrument - worth building when this one says the back end is where
-/// the time goes, and not before.
+/// Four stages, because they are the boundaries the pipeline already has: `preprocess`, `parse`,
+/// `passes` and everything the back end does. The passes carry **six rows of their own** - they time
+/// themselves, and `PassTimes` says why - so the stage that the first measurement found to be the
+/// expensive one can be broken down without patching the compiler again. The back end has not been
+/// split further: `M158` measured it by hand and found lowering, and a second instrument belongs
+/// beside this one when something asks again.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Timings {
     /// Tokens and directives.
     pub preprocess: Duration,
     /// Declarations, types, and `cir`.
     pub parse: Duration,
-    /// The `cir` passes.
-    pub optimise: Duration,
+    /// The `cir` passes, and each one's share.
+    pub passes: crate::cir::pass::PassTimes,
     /// Lowering, register allocation, encoding and the object's own bytes.
     pub back_end: Duration,
 }
@@ -140,7 +142,7 @@ impl Timings {
     /// Sum of the stages. Never asserted against a stopwatch in a test: a timing in CI is a gate
     /// whose result depends on the runner, which this project has already rejected once.
     pub fn total(&self) -> Duration {
-        self.preprocess + self.parse + self.optimise + self.back_end
+        self.preprocess + self.parse + self.passes.total() + self.back_end
     }
 }
 
@@ -275,10 +277,17 @@ impl Compile {
         // out, so an object and a JIT run the same code (M10). A pass that breaks a function is a
         // compiler bug, so it says so rather than blaming the source.
         let mut module = parsed.module;
-        let started = Instant::now();
+        // **The passes time themselves**, so this stage's report is their sum and each one's share
+        // arrives with it: two facts from one instrument rather than a second clock around each call.
         let optimised = crate::cir::pass::optimise(&mut module, preprocessed.names());
-        self.timings.optimise += started.elapsed();
-        if let Err((function, broken)) = optimised {
+        let broken = match optimised {
+            Ok((_, times)) => {
+                self.timings.passes = times;
+                None
+            }
+            Err((function, broken)) => Some((function, broken)),
+        };
+        if let Some((function, broken)) = broken {
             diagnostics.push(
                 // Neither layer is named: `optimise` verifies the front end's `cir` before its first
                 // pass, so this covers both, and the function is named either way. The message says

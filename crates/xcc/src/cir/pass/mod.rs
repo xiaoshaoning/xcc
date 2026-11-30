@@ -38,6 +38,45 @@ pub struct Changes {
     pub simplified: usize,
 }
 
+/// **How long each pass took**, per function, summed over the module.
+///
+/// It is here rather than beside `Timings` because it is the passes' own fact, and because it was
+/// written twice as scratch instrumentation before it was worth keeping: `M157` timed these by hand
+/// to find that `mem2reg` was 10.7 s of sqlite's 19, and `M158` timed the back end the same way. A
+/// scratch instrument used twice is an instrument to ship.
+///
+/// Six rows, one per pass in [`optimise`], in the order they run. The verifier that runs after each
+/// one is inside the row of the pass it checks, because that is where its cost belongs: it is the
+/// price of running that pass, not a pass of its own.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PassTimes {
+    pub unused: std::time::Duration,
+    pub prune: std::time::Duration,
+    pub mem2reg: std::time::Duration,
+    pub truth: std::time::Duration,
+    pub fold: std::time::Duration,
+    pub dce: std::time::Duration,
+}
+
+impl PassTimes {
+    /// The passes' share of a compile, in the order they run.
+    pub fn rows(&self) -> [(&'static str, std::time::Duration); 6] {
+        [
+            ("unused", self.unused),
+            ("prune", self.prune),
+            ("mem2reg", self.mem2reg),
+            ("truth", self.truth),
+            ("fold", self.fold),
+            ("dce", self.dce),
+        ]
+    }
+
+    /// The sum, which is what `--time-report` prints as `optimise`.
+    pub fn total(&self) -> std::time::Duration {
+        self.rows().iter().map(|(_, value)| *value).sum()
+    }
+}
+
 impl Changes {
     /// Whether any pass changed anything at all.
     pub fn is_empty(&self) -> bool {
@@ -63,13 +102,17 @@ fn verified(func: &super::Func, types: &Types, by: &str) -> Result<(), super::Br
 pub fn optimise(
     module: &mut Module,
     names: &crate::intern::Interner,
-) -> Result<Changes, (crate::intern::Symbol, Broken)> {
+) -> Result<(Changes, PassTimes), (crate::intern::Symbol, Broken)> {
     // First, because it decides *which* functions the rest of this loop sees: a `static` nothing can
     // reach is dead C (C99 6.1.2.2p7), and dropping it here is the one place both back ends agree -
     // a header's unused `FORCEINLINE` body cannot fail a link and cannot make the JIT refuse a
     // program the linker accepts. See [`unused`].
+    let mut times = PassTimes::default();
+    let clock = std::time::Instant::now();
+    let removed = unused::remove(module, names);
+    times.unused = clock.elapsed();
     let mut changes = Changes {
-        functions: unused::remove(module, names),
+        functions: removed,
         ..Changes::default()
     };
     for func in &mut module.funcs {
@@ -86,27 +129,37 @@ pub fn optimise(
         verified(func, &module.types, "the front end").map_err(fail)?;
         // Dead first: `dce` would otherwise remove a definition in one dead block and leave its use
         // in another, which is a broken function by the verifier's lights and nobody's fault.
+        let clock = std::time::Instant::now();
         checked(func, &module.types, "prune", prune::run).map_err(fail)?;
+        times.prune += clock.elapsed();
         let before = mem2reg::count_memory(func);
+        let clock = std::time::Instant::now();
         changes.slots += checked(func, &module.types, "mem2reg", |func| {
             mem2reg::run(func, &module.types)
         })
         .map_err(fail)?;
+        times.mem2reg += clock.elapsed();
         let after = mem2reg::count_memory(func);
         changes.memory += before.saturating_sub(after);
         // A condition's truth test goes first: it is the one pass that *removes* a comparison rather
         // than folding it, and what it leaves is what the branch can carry.
+        let clock = std::time::Instant::now();
         changes.simplified += checked(func, &module.types, "truth", truth::run).map_err(fail)?;
+        times.truth += clock.elapsed();
         // Folding runs after `mem2reg`, because promotion is what turns a local's value into a
         // constant in the first place.
+        let clock = std::time::Instant::now();
         changes.folded += checked(func, &module.types, "fold", |func| {
             fold::run(func, &module.types)
         })
         .map_err(fail)?;
+        times.fold += clock.elapsed();
         // Folding is what makes instructions dead, so this runs last and to a fixpoint of its own.
+        let clock = std::time::Instant::now();
         changes.dead += checked(func, &module.types, "dce", dce::run).map_err(fail)?;
+        times.dce += clock.elapsed();
     }
-    Ok(changes)
+    Ok((changes, times))
 }
 
 /// Run one pass, then verify what it left, with the pass's name for the message.
@@ -151,7 +204,8 @@ mod tests {
         };
         let before = count(&module);
         let names = preprocessed.names().clone();
-        optimise(&mut module, &names).unwrap_or_else(|(_, broken)| panic!("{}", broken.message));
+        let _ = optimise(&mut module, &names)
+            .unwrap_or_else(|(_, broken)| panic!("{}", broken.message));
         (before, count(&module))
     }
 
@@ -162,15 +216,15 @@ mod tests {
         let mut preprocessed = preprocess(&file, &options, &());
         let mut parsed = crate::parse::parse(&mut preprocessed, &options.budgets);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        let changes = optimise(&mut parsed.module, preprocessed.names()).unwrap_or_else(
-            |(function, broken)| {
+        let changes = optimise(&mut parsed.module, preprocessed.names())
+            .map(|(changes, _)| changes)
+            .unwrap_or_else(|(function, broken)| {
                 panic!(
                     "the passes broke `{}`: {}",
                     preprocessed.names().resolve(function),
                     broken.message
                 )
-            },
-        );
+            });
         (dump(&parsed.module, preprocessed.names()), changes)
     }
 

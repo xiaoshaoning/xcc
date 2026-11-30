@@ -505,10 +505,19 @@ fn the_time_report_names_every_stage_and_still_writes_the_object() {
         .arg(&source));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let said = stderr(&output);
-    for stage in ["preprocess", "parse", "optimise", "back end", "total"] {
+    for stage in ["preprocess", "parse", "passes", "back end", "total"] {
         assert!(
             said.contains(stage),
             "the report does not name `{stage}`:
+{said}"
+        );
+    }
+    // **And the passes' own rows**, because "which pass" is the question the stage report raised and
+    // could not answer: `M157` and `M158` each answered it with a temporary patch, twice.
+    for pass in ["unused", "prune", "mem2reg", "truth", "fold", "dce"] {
+        assert!(
+            said.contains(pass),
+            "the report does not name the `{pass}` pass:
 {said}"
         );
     }

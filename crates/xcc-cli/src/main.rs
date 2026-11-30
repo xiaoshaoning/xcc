@@ -648,12 +648,17 @@ fn report_timings(compiler: &Compile) {
     let rows = [
         ("preprocess", timings.preprocess),
         ("parse", timings.parse),
-        ("optimise", timings.optimise),
+        ("passes", timings.passes.total()),
         ("back end", timings.back_end),
     ];
     eprintln!("{:<12} {:>8} {:>6}", "stage", unit, "share");
     for (name, value) in rows {
         eprintln!("{name:<12} {:>8} {:>6}", amount(value), share(value));
+    }
+    // **The passes' own rows**, indented under their total: `M157` and `M158` each re-derived these
+    // two facts from scratch with a temporary patch, so the report answers "which pass" now.
+    for (name, value) in timings.passes.rows() {
+        eprintln!("  {name:<10} {:>8} {:>6}", amount(value), share(value));
     }
     eprintln!("{:<12} {:>8}", "total", amount(total));
 }
