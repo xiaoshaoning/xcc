@@ -514,6 +514,26 @@ fn the_time_report_names_every_stage_and_still_writes_the_object() {
     }
     // The compile still happened: a report is an observation, not a mode.
     assert!(exe.is_file(), "the object was not written");
+
+    // `-E` compiles nothing, so the flag says so rather than printing a table of zeros - the rule
+    // the `--map` guard states, one mode over.
+    let refused = run(xcc().arg("--time-report").arg("-E").arg(&source));
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("--time-report times a compilation"),
+        "{}",
+        stderr(&refused)
+    );
+
+    // And `--explain` goes through the same pipeline, so it reports too.
+    let explained = run(xcc().arg("--time-report").arg("--explain").arg(&source));
+    assert_eq!(explained.status.code(), Some(0), "{}", stderr(&explained));
+    assert!(
+        stderr(&explained).contains("total"),
+        "--explain compiled without reporting:
+{}",
+        stderr(&explained)
+    );
 }
 
 #[test]

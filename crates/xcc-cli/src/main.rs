@@ -46,7 +46,7 @@ struct Args {
     /// Print how long each stage of the compilation took, to stderr, and compile as usual.
     ///
     /// Not a mode of its own: it observes a compile the way `clang -ftime-report` does, so it
-    /// composes with `-c`, `-o` and a link. The stages are the pipeline's own boundaries -
+    /// composes with `-c`, `-o`, `--explain` and a link - and refuses `-E`, which compiles nothing. The stages are the pipeline's own boundaries -
     /// preprocess, parse, the `cir` passes, and everything the back end does - because a total is
     /// what `time` already gives you and the *stage* is what a compiler's speed question is about.
     #[arg(long = "time-report")]
@@ -279,6 +279,12 @@ fn compile_command_line() -> ExitCode {
         );
         return ExitCode::from(2);
     }
+    if args.time_report && args.preprocess_only {
+        // `-E` is the preprocessor alone: there is no parse, no pass and no back end to time. A
+        // report of three zeros would be a table pretending to be a measurement.
+        eprintln!("xcc: --time-report times a compilation, and -E writes no object to time");
+        return ExitCode::from(2);
+    }
     if args.explain && args.output.is_some() {
         eprintln!("xcc: --explain writes no object, so -o has nothing to name");
         return ExitCode::from(2);
@@ -356,7 +362,15 @@ fn compile_command_line() -> ExitCode {
         }
         if args.explain {
             match compiler.explain(&name, &text) {
-                Ok(explanation) => print!("{explanation}"),
+                Ok(explanation) => {
+                    print!("{explanation}");
+                    // The same pipeline, so the same report: a flag that worked for `-c` and said
+                    // nothing for `--explain` would be a flag that accepts and does nothing on one
+                    // of the two modes that compile.
+                    if args.time_report {
+                        report_timings(&compiler);
+                    }
+                }
                 Err(diagnostics) => {
                     eprintln!("{}", diagnostics.render(format));
                     status = ExitCode::from(1);

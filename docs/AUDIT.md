@@ -786,6 +786,27 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M159 - 2026-11-28 - the accessor that promised the last compile and delivered the sum
+
+Review of the timing work. Three findings, all of them the same shape this arc keeps meeting.
+
+**`timings()` promised the wrong thing.** Its comment says "how long the *last* compilation took"; the stages accumulated
+across every `compile` a caller made with one `Compile`, because nothing reset them. A second compile reported the sum of
+both. `run` and `link` now reset at entry - and a link still sums its units, which is what "how long did that take" means
+for a link, since it compiles the program and the runtime through one pipeline.
+
+**`--explain` compiled without reporting, and `-E` accepted the flag and printed nothing.** Both are the "a flag may not
+accept and do nothing" rule, from opposite sides: `--explain` runs the same pipeline and now prints the same report, and
+`-E` refuses by name - a table of four numbers with three zeros would be a measurement wearing the costume of one, and the
+preprocessor alone has no parse, no pass and no back end to time.
+
+**And a number that was wrong in the prose.** The field's comment said "eight `Instant::now()` calls"; there are four, one
+per stage. `AUDIT.md` had copied it. Both say four now - the count was never load-bearing, which is exactly why it survived
+two commits before being read.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M158 - 2026-11-28 - lowering's quadratic, split and then left named
 
 `M157` left the back end at 77% of the synthetic series. Scratch timers inside it - around `lower::lower` and around
@@ -821,7 +842,7 @@ bcc20-sys; fmt and clippy clean.
 
 `M155` measured a shape - per-function cost growing 2.3x over a 16x range - and refused to guess at the cause. The
 instrument it named is now built: `--time-report` prints preprocess / parse / optimise / back end, from `Compile::timings`
-(always recorded; eight `Instant::now()` calls are nothing against a compile, and a knob that armed them would be a
+(always recorded; four `Instant::now()` calls are nothing against a compile, and a knob that armed them would be a
 decision a caller has to make before asking how long something took). It is an *observation*, not a mode: `-c`, `-o` and a
 link all still work, and the report goes to stderr.
 

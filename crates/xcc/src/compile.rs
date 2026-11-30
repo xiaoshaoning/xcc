@@ -109,8 +109,8 @@ pub struct Compile {
     options: Options,
     includes: Box<dyn Includes>,
     /// Filled by the last compilation - or, for a link, summed over its units. Always recorded:
-    /// eight `Instant::now()` calls are nothing against a compile, and a knob that arms them would
-    /// be a decision the caller has to make before it can ask how long something took.
+    /// four `Instant::now()` calls are nothing against a compile, and a knob that arms them would be
+    /// a decision the caller has to make before it can ask how long something took.
     timings: Timings,
 }
 
@@ -308,6 +308,7 @@ impl Compile {
     /// one, so a link at any other level is refused rather than quietly lowered by a back end that
     /// keeps its sections to itself.
     pub fn link(&mut self, units: &[(&str, &str)]) -> Result<Artifact, Diagnostics> {
+        self.timings = Timings::default();
         if self.options.opt_level < 2 {
             return Err(Diagnostics::new(
                 vec![Diagnostic::error(
@@ -447,6 +448,12 @@ impl Compile {
     /// One compilation. `explain` asks the back end to keep what each function became, which
     /// costs the formatting of every function and nothing else.
     fn run(&mut self, name: &str, source: &str, explain: bool) -> Result<Outcome, Diagnostics> {
+        // **Reset, because the accessor promises the *last* compilation.** Without this the stages
+        // accumulated across every `compile` a caller made with one `Compile`, and the doc comment
+        // said otherwise - the defect this arc keeps finding, a comment describing behaviour the code
+        // does not have. A link resets once at its own entry and then sums its units, which is what
+        // "how long did that take" means for a link.
+        self.timings = Timings::default();
         let mut diagnostics = Vec::new();
         let (module, preprocessed, from_front_end) = self.front_end(name, source)?;
         diagnostics.extend(from_front_end);
