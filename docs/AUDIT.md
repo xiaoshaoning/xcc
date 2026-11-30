@@ -786,6 +786,34 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M162 - 2026-11-28 - the counter that replaced a profiler
+
+`M158` and `M160` left two candidates - a loop of ours, or the Windows heap - and said separating them needed a profiler this
+machine does not have. That was wrong about the instrument: a counting `GlobalAlloc` forwards to the system allocator,
+counts, and costs twenty lines. It was scratch, and it is reverted.
+
+```
+  file         functions   allocations   per function   time per function
+  tiny_3000        3 000     1 287 837        429         7.7 us
+  tiny_8000        8 000     3 428 810        429        13.8 us
+  fn32k_s1        32 000    13 705 268        428        66 us
+  one_huge             1     5 912 647      5.9 M        39 ms
+```
+
+**Allocations per function are constant - 429, 429, 428 - while the time per function tripled.** So this compiler's code does
+not allocate more as a module grows; the *allocator* costs more: about 18 ns per allocation at 3 000 functions, 32 at 8 000,
+154 at 32 000. The remaining superlinearity is the Windows heap, not a loop of ours, and the search for the loop is over.
+`one_huge` (one function, 100 000 statements) allocates 5.9 million times and still finishes in 39 ms, which is the same fact
+from the other side: allocation *count* is what the cost tracks.
+
+**A number worth keeping.** 428 allocations for a three-statement function is a lot, and every compile pays it - sqlite
+included. That is now a named, measurable next step rather than a suspicion: move the same counter one layer down, snapshot
+at each stage boundary, and attribute the 428 to preprocess, parse, the passes or lowering. The fix, when it comes, has the
+usual shape: fewer and larger allocations where the count concentrates.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M160 - 2026-11-28 - the experiment the plan named, and the two candidates it cannot separate
 
 `M158` left one question and one experiment. The experiment was run, one variable at a time:

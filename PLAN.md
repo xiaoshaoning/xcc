@@ -1400,10 +1400,25 @@ functions.
 count, and one 100 000-statement function lowers in 39 ms. The per-function cost itself grows with n - 7.7 / 13.8 / 66 us
 at 3 000 / 8 000 / 32 000 - so the term is superlinear in *functions* alone.
 
-**Two candidates are left and a stopwatch cannot separate them**: an O(n) term of ours inside the per-function path, or the
-Windows heap getting slower as the module's live allocations grow (the cost is per allocation, and allocations are
-per function). Separating them needs a profiler, and the toolchain on this machine has none - `perf` is Linux, and the
-`cargo flamegraph` route wants one too.
+**And the separation is done, without a profiler: a counting allocator.** A `GlobalAlloc` wrapper that forwards to the
+system allocator and counts - twenty lines, temporary, reverted after - gives the allocation count per compile:
+
+```
+  file         functions   allocations   per function   ns per allocation (from the lower time)
+  tiny_3000        3 000     1 287 837        429         18
+  tiny_8000        8 000     3 428 810        429         32
+  fn32k_s1        32 000    13 705 268        428        154
+  one_huge             1     5 912 647      5.9 M         7
+```
+
+**Allocations per function are constant** (429, 429, 428) while the time per function tripled - so this compiler's own code
+does **not** allocate more as a module grows, and the rising cost is the *allocator*: ~18 ns per allocation at 3 000
+functions, ~154 ns at 32 000. It is the Windows heap, not a loop of ours, and the loop search can stop.
+
+**What that leaves is a different question, and a better one**: 428 allocations for a three-statement function is a lot, and
+it is paid by *every* compile, not just huge ones. Attacking that number needs the scratch counter moved one layer down - a
+snapshot at each stage boundary, so the 428 can be attributed to preprocess, parse, the passes or lowering - and then the
+usual shape of fix: fewer, larger allocations where the count is concentrated.
 
 **Why this is where the thread stops.** The payoff is a translation unit an order of magnitude larger than any fixture:
 sqlite has 2 000 functions and lowers in 213 ms, which is 5% of its 4.4 s. The next step is a profiler, not a guess -
