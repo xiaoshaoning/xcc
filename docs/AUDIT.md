@@ -786,6 +786,37 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M166 - 2026-11-28 - the table whose two halves measured different things
+
+Review of the per-pass timings, and it found one real defect - in a link.
+
+**The passes' rows were assigned, not accumulated.** Every other stage adds its unit's time
+(`self.timings.parse += ...`), because a link compiles the program *and* the runtime through one pipeline. The passes row
+was `self.timings.passes = times`, so a link of seventeen units reported **the last unit's passes** beside **every unit's
+preprocess** - one table whose two halves measured different things, which is exactly the class of error a report exists to
+prevent. `PassTimes::add` exists now, with the reason written at both ends.
+
+Verified by running one: a two-unit link prints `preprocess 7, parse 5, passes 25, back end 0`, and the six rows add up to
+the 25 (2 + 8 + 3 + 4 + 5, in microseconds-rounded milliseconds) - before the fix the passes row was one unit's.
+
+**And an awkward shape removed.** The error path was building an `Option` only to match on it again:
+
+```rust
+let broken = match optimised { Ok((_, times)) => { ...; None } Err((f, b)) => Some((f, b)) };
+if let Some((function, broken)) = broken { ... }
+```
+
+It reads as `failed` now and the `Option` says what it is, rather than standing in for a branch that was taken one line
+earlier.
+
+What the review confirmed: the rows are measured where each pass is *named* (`checked(..., "fold", ...)`, which already
+carries the name for the verifier's message), so the report cannot disagree with the pass it names; `Timings::total()` sums
+the rows, so `passes` and its six children cannot differ; and `mem2reg` at 487 ms of sqlite's 4 189 is `M157`'s fix still
+holding.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M165 - 2026-11-28 - the instrument that had been written twice and thrown away twice
 
 `M157` timed the passes with a scratch patch to find that `mem2reg` was 10.7 s of sqlite's 19, and `M158` timed the back end

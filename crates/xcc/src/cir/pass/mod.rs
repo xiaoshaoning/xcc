@@ -71,7 +71,21 @@ impl PassTimes {
         ]
     }
 
-    /// The sum, which is what `--time-report` prints as `optimise`.
+    /// Add another unit's times to these.
+    ///
+    /// A link compiles several units through one pipeline, and the other stages *sum* them - so this
+    /// one must too. It used to be assigned, which made a link report the last unit's passes beside
+    /// every unit's preprocess: two halves of one table measuring different things.
+    pub fn add(&mut self, other: PassTimes) {
+        self.unused += other.unused;
+        self.prune += other.prune;
+        self.mem2reg += other.mem2reg;
+        self.truth += other.truth;
+        self.fold += other.fold;
+        self.dce += other.dce;
+    }
+
+    /// The sum, which is what `--time-report` prints as `passes`.
     pub fn total(&self) -> std::time::Duration {
         self.rows().iter().map(|(_, value)| *value).sum()
     }

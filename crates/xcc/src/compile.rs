@@ -279,15 +279,17 @@ impl Compile {
         let mut module = parsed.module;
         // **The passes time themselves**, so this stage's report is their sum and each one's share
         // arrives with it: two facts from one instrument rather than a second clock around each call.
-        let optimised = crate::cir::pass::optimise(&mut module, preprocessed.names());
-        let broken = match optimised {
+        let failed = match crate::cir::pass::optimise(&mut module, preprocessed.names()) {
+            // **Added, not assigned**: a link runs this once per unit, and every other stage sums
+            // its units - so a link that assigned here would print the last unit's passes beside
+            // every unit's preprocess.
             Ok((_, times)) => {
-                self.timings.passes = times;
+                self.timings.passes.add(times);
                 None
             }
             Err((function, broken)) => Some((function, broken)),
         };
-        if let Some((function, broken)) = broken {
+        if let Some((function, broken)) = failed {
             diagnostics.push(
                 // Neither layer is named: `optimise` verifies the front end's `cir` before its first
                 // pass, so this covers both, and the function is named either way. The message says
