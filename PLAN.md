@@ -1330,6 +1330,44 @@ docs/                      ADR, this plan
   is still "use clang".
 
 
+## Compile time: the first measurement, 2026-11-28
+
+**Where it stands.** `sqlite3.c` (9.6 MB, one unit) takes **9 531 ms** through `-c --opt-level 2` against `clang -c`'s
+**2 367 ms** - **4.0x** - and **1 484 ms** of that is preprocessing (16%). On a synthetic file xcc is *faster* than clang
+(272 vs 752 ms per 1000 functions at 2 000 functions), which says sqlite's cost is not "the compiler is slow", it is
+"something about many declarations and deep expressions".
+
+**Scaling.** Per-1000-function cost on generated files, one process per file, exit code checked, best of two:
+
+```
+   n       xcc       clang
+ 2 000   272        752
+ 4 000   267        705
+ 8 000   309        707
+16 000   369        796
+32 000   628        n/a   (xcc alone: 20 086 ms)
+```
+
+xcc's per-unit cost **grows 2.3x** over a 16x size range, and the growth accelerates (1.19x on 8k->16k, 1.70x on
+16k->32k); clang's is flat. Preprocessing is linear (`-E`: 98.5 -> 39.9 ms/1000 fn, the fall is the fixed ~100 ms
+process floor amortising), and `--explain` - front end + lowering + register allocation, no encoder - shows the same
+acceleration (347 -> 732). So the superlinear term is in the **front end or the lowering**, not in the preprocessor, the
+encoder or the object writer.
+
+**What is and is not established.** The shape is superlinear, which is the "bad algorithm" class rather than a constant
+factor - but algorithm and memory locality produce the same curve over this range, and choosing between them needs a
+*stage* timer. The one module-wide pass that could be quadratic (`cir::pass::unused::remove`) is a worklist over a
+`HashMap` and is not it.
+
+**The next step, named rather than guessed.** A `--time-report` flag (clang's `-ftime-report`, same convention) printing
+per-stage wall times for preprocess / parse / CIR passes / lower / regalloc / encode / object. It has to be a flag and not
+a test: a timing in CI is a gate whose result depends on the runner, which this project has already rejected once. With the
+stage named, the fix is either an algorithm (worth doing) or a constant (worth recording).
+
+**Three harnesses lied before this one.** `xcc -c a.c b.c` is a usage error (`-c` takes one input), Windows Python's
+`/tmp` is not bash's `/tmp`, and `-w` is not a flag this compiler has - each produced plausible, flat, fast numbers from a
+failing command. Every measurement above checks the exit code and the object size before it reports a time.
+
 ## Token dump for the highlight cross-check
 
 The format, the three buckets and the consumer side live in one place:

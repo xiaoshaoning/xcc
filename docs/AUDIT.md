@@ -786,6 +786,35 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M155 - 2026-11-28 - the compiler timed for the first time, and three harnesses that lied
+
+The project measures code size, behaviour and correctness, and had never measured **time**. First measurement:
+
+```
+sqlite3.c (9.6 MB, one unit)   xcc -c 9 531 ms   clang -c 2 367 ms   = 4.0x
+  of which preprocessing       xcc -E 1 484 ms   (16%)
+```
+
+On generated code xcc is *faster* than clang - 272 against 752 ms per 1 000 functions at n = 2 000 - so the 4x is not "the
+compiler is slow"; it is something about sqlite's shape (many declarations, deep expressions, 266 000 lines).
+
+**And the scaling is superlinear**, which is the half worth acting on: per-1 000-function cost 272 / 267 / 309 / 369 / 628
+at n = 2 000 / 4 000 / 8 000 / 16 000 / 32 000, against clang's flat 752 / 705 / 707 / 796. Preprocessing is linear, and
+`--explain` (front end + lowering + allocation, no encoder) shows the same acceleration, so the term is in the front end or
+the lowering. The shape says *bad algorithm* rather than *constant factor*; the honest half is that algorithm and memory
+locality curve the same way over 16x, and choosing between them needs a stage timer. `PLAN.md` now carries the numbers, the
+boundary, and the instrument to build next (`--time-report`, clang's `-ftime-report` by another name).
+
+**Three harnesses reported plausible numbers from commands that failed.** `xcc -c a.c b.c` is a usage error because `-c`
+takes one input - every fixture "compiled" in ~130 ms, which is the process floor. Windows Python's `/tmp` is `C:	mp`, not
+bash's `/tmp`, so four generated files did not exist and every "compile" was a fast not-found. And `-w` is not a flag this
+compiler has, so a whole scaling series timed usage errors: flat at ~105 ms, which reads exactly like a very fast linear
+compiler. All three were caught by asking for the exit code and the object size, which every number above now does -
+**a timing harness that does not check the exit code measures the error path, and the error path is fast.**
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 38 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M154 - 2026-11-28 - two variables, one conclusion
 
 Review of the census commit and the three that followed it, plus an environment fact worth writing down.
