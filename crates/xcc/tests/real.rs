@@ -752,6 +752,35 @@ done
     );
 }
 
+/// **`stb_image`: a binary format decoded from its specification**, and the fifteenth fixture.
+///
+/// The others read text, hash bytes or call Windows; this one parses PNG - chunks, a zlib stream,
+/// scanline filters, per-pixel reconstruction - out of a single public-domain header of 7 812 lines
+/// that is compiled into more programs than anything else in this directory.
+///
+/// `STBI_NO_SIMD` is the library's own switch, not a translation: `stb_image.h` takes its SSE2 path
+/// whenever `__x86_64__` is defined, which this compiler defines, and `__m128i` is not something it
+/// has. The same shape as `MINIZ_NO_STDIO` and `USE_LOCAL_TRE_H`.
+///
+/// The oracle is a `clang -O2 -DSTBI_NO_SIMD` build's, and it is a hash of **every decoded pixel** -
+/// so one wrong byte anywhere in a table-driven decoder changes the number. The truncated buffer is
+/// there because "refused" is an answer a decoder owes: reading past the end and printing a hash is
+/// the failure this case exists to catch.
+#[test]
+#[cfg(target_os = "windows")]
+fn stb_image_decodes_a_png_the_way_clang_does() {
+    let run = run_fixture("stb_image", "stb_image", &["driver.c"], &["STBI_NO_SIMD"]);
+    let out = String::from_utf8_lossy(&run.stdout).into_owned();
+    assert_eq!(run.status.code(), Some(0), "{out}");
+    assert_eq!(
+        out.replace('\r', ""),
+        "rgb 32x16 3 colours 366fd4c5
+rgba 32x16 3 colours ab1f8585
+truncated refused
+"
+    );
+}
+
 /// **`intrin`: the Microsoft bit intrinsics, compiled against the toolset's own headers.**
 ///
 /// This is the fixture that makes "the toolset is found" mean "the toolset is used": the SDK's
