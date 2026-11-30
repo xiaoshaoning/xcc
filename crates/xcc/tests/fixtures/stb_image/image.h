@@ -2,7 +2,9 @@
 
  * Generated from a 32x16 RGB gradient, so the bytes are this repository's own and the
  * fixture needs no binary file next to it: an array is a file a source can carry.
- * Regenerating it means the same three lines of Python: IHDR, one IDAT (zlib), IEND. */
+ * Regenerating it means a short script - a `chunk(kind, data)` helper that prefixes the length and
+ * appends the CRC, then IHDR, one zlib-compressed IDAT and IEND. `image.png` beside this file is the
+ * same bytes, kept so a reader can open the image without decoding the array. */
 #ifndef XCC_FIXTURE_IMAGE_H
 #define XCC_FIXTURE_IMAGE_H
 

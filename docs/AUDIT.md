@@ -786,6 +786,36 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M164 - 2026-11-28 - the word "unmodified", which was not
+
+Review of the fifteenth fixture, and its own README was wrong about the one property a vendored file has to have.
+
+**`stb_image.h` was not unmodified.** Upstream ships it with **CRLF** line endings; this repository's
+`.gitattributes` says `* text=auto eol=lf`, so the committed copy had its line endings rewritten. Content identical,
+bytes not - and `cmp` against the clone said so in one line:
+
+```
+  committed: 278 442 bytes, LF
+  upstream:  286 254 bytes, CRLF
+```
+
+The fix is a **`-text` attribute for that one path**: git stores the bytes the author published, every checkout gets them
+on every platform, and `git show HEAD:...` now compares equal to upstream's file. "Vendored and unmodified" is a claim
+about bytes, and the attribute is what makes it true - the alternative was a sentence in the README admitting the fixture
+was only *almost* upstream, which is exactly the kind of hedge a fixture exists to remove.
+
+**And "three lines of Python" was not three lines.** Regenerating the PNG means a `chunk(kind, data)` helper that writes
+the length and the CRC, then three chunks. Both `image.h`'s comment and the README say that now, and both mention
+`image.png` beside them - which a reader can open without decoding the array, and which `M163`'s message did not mention
+even though the file was committed.
+
+**What the review confirmed**: the recorded oracle is clang's (`rgb 32x16 3 colours 366fd4c5`, `rgba ... ab1f8585`,
+`truncated refused`), the test passes through `run_fixture` with `STBI_NO_SIMD` and therefore through the fixture census,
+and the file is now byte-identical to `nothings/stb@6b5799ba`.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M163 - 2026-11-28 - the fifteenth fixture, and the first that parses a format
 
 Every fixture before this one reads text, hashes bytes or calls Windows. **`stb_image`** parses a *file format*: PNG's

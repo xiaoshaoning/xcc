@@ -1,2 +1,9 @@
 * text=auto eol=lf
 *.bat text eol=crlf
+
+# **A vendored file keeps its own bytes.** `stb_image.h` ships with CRLF, and the fixture's claim -
+# that it is unmodified - is only true if git does not rewrite line endings on the way in. `-text`
+# says "binary for this purpose": every checkout gets the bytes the author published, on any platform.
+# Everything else follows the rule above, which normalises to LF and is what this repository wants for
+# its own sources.
+crates/xcc/tests/fixtures/stb_image/stb_image.h -text
