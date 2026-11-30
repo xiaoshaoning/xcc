@@ -805,8 +805,8 @@ and a single function with 100 000 statements lowers in 39 ms - so the per-instr
 function. The per-function cost then grows with n: 7.7, 13.8 and 66 us at 3 000, 8 000 and 32 000.
 
 **What the experiment cannot say.** Two candidates remain and they predict exactly the same curve: an O(n) term of ours in
-the per-function path, or the Windows heap slowing down as the module's live allocations grow - the cost is per
-allocation, and allocations are per function. Separating them needs a profiler; `perf` is Linux, `cargo flamegraph` wants
+the per-function path, or the Windows heap slowing as the module's live allocations grow - *if* the cost is per allocation,
+and allocations are per function, which is the hypothesis and not a finding. Separating them needs a profiler; `perf` is Linux, `cargo flamegraph` wants
 one, and this machine has neither. So the honest end of the thread is a named remaining question rather than a fifth guess -
 `M115` is the record of what guessing at an instrument costs.
 
