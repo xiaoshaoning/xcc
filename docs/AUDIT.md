@@ -786,6 +786,37 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M160 - 2026-11-28 - the experiment the plan named, and the two candidates it cannot separate
+
+`M158` left one question and one experiment. The experiment was run, one variable at a time:
+
+```
+  file                        functions   stmts/fn   lower     per function
+  fn32k_s1                    32 000          1      2 120 ms    66 us
+  fn32k_s10                   32 000         10      2 185 ms    68 us
+  fn3k_s107                    3 000        107        108 ms    36 us
+  one_huge                         1    100 000         39 ms    39 ms
+  tiny_3000                    3 000          3         23 ms     7.7 us
+  tiny_8000                    8 000          3        110 ms    13.8 us
+```
+
+**Lowering is a function of function count.** Ten times the body at a fixed function count costs 3% more (2 120 -> 2 185 ms),
+and a single function with 100 000 statements lowers in 39 ms - so the per-instruction work is cheap and the term is per
+function. The per-function cost then grows with n: 7.7, 13.8 and 66 us at 3 000, 8 000 and 32 000.
+
+**What the experiment cannot say.** Two candidates remain and they predict exactly the same curve: an O(n) term of ours in
+the per-function path, or the Windows heap slowing down as the module's live allocations grow - the cost is per
+allocation, and allocations are per function. Separating them needs a profiler; `perf` is Linux, `cargo flamegraph` wants
+one, and this machine has neither. So the honest end of the thread is a named remaining question rather than a fifth guess -
+`M115` is the record of what guessing at an instrument costs.
+
+**And why stopping is right.** The term only bites on translation units an order of magnitude larger than any fixture:
+sqlite has 2 000 functions and lowers in 213 ms, 5% of its 4.4 s. The scratch timers were reverted before the commit; the
+instrument that found `mem2reg` stays (`--time-report`), and this one belongs beside it only when something asks again.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M159 - 2026-11-28 - the accessor that promised the last compile and delivered the sum
 
 Review of the timing work. Three findings, all of them the same shape this arc keeps meeting.

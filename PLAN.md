@@ -1384,10 +1384,30 @@ Per-function cost doubling on each doubling of n: an exponent near 1.5 between 2
 **100 functions lower in 0 ms** (the same code, tiny), so it is not a constant per function: it is a term in the number of
 functions.
 
-**What is not established**: whether that term is a loop of ours that is quadratic in *functions*, or the Windows heap
-degrading as the module's live allocations grow. The experiment that separates them is one file: **32 000 functions with ten
-times the instructions each** - if the cost per function stays where it is, it is allocation and heap; if it grows with the
-instructions, it is our loops. sqlite cannot answer it, because it has 2 000 functions and lowers in 213 ms.
+**The experiment was run (2026-11-28), one variable at a time:**
+
+```
+  file                        functions   stmts/fn   lower     per function
+  fn32k_s1                    32 000          1      2 120 ms    66 us
+  fn32k_s10                   32 000         10      2 185 ms    68 us
+  fn3k_s107                    3 000        107        108 ms    36 us
+  one_huge                         1    100 000         39 ms    39 ms
+  tiny_3000                    3 000          3         23 ms     7.7 us
+  tiny_8000                    8 000          3        110 ms    13.8 us
+```
+
+**Lowering is a function of function count, not of instructions**: ten times the body costs 3% more at a fixed function
+count, and one 100 000-statement function lowers in 39 ms. The per-function cost itself grows with n - 7.7 / 13.8 / 66 us
+at 3 000 / 8 000 / 32 000 - so the term is superlinear in *functions* alone.
+
+**Two candidates are left and a stopwatch cannot separate them**: an O(n) term of ours inside the per-function path, or the
+Windows heap getting slower as the module's live allocations grow (the cost is per allocation, and allocations are
+per function). Separating them needs a profiler, and the toolchain on this machine has none - `perf` is Linux, and the
+`cargo flamegraph` route wants one too.
+
+**Why this is where the thread stops.** The payoff is a translation unit an order of magnitude larger than any fixture:
+sqlite has 2 000 functions and lowers in 213 ms, which is 5% of its 4.4 s. The next step is a profiler, not a guess -
+and `M115` is what guessing at an instrument costs.
 
 **The instrument, for the record.** A `--time-report` flag (clang's `-ftime-report`, same convention) printing
 per-stage wall times for preprocess / parse / CIR passes / lower / regalloc / encode / object. It has to be a flag and not
