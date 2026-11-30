@@ -786,6 +786,37 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M154 - 2026-11-28 - two variables, one conclusion
+
+Review of the census commit and the three that followed it, plus an environment fact worth writing down.
+
+**The gate depended on a sentence another test owns, and did not say so.** The fixture census filters diagnostics by
+`message.contains("is not declared")` - a string test on our own wording, which is the "measurement without an oracle"
+shape unless something pins the wording. Something does: `tests/parse.rs`'s
+`an_undeclared_function_is_a_warning_and_its_result_is_an_int` asserts exactly that sentence for a call with no
+declaration, so a reworded diagnostic fails there and the census cannot silently stop matching. The comment now names that
+test, because a dependency between two tests is exactly the kind of fact that is true until someone edits the other file.
+
+**`M152` claimed work its commit did not carry.** The entry said the `windows sdk` test had been relaxed; `e2f866b` does not
+contain that change - the edit went somewhere the commit did not carry, so CI re-ran the assertion and failed again, and the
+fix landed in `e88ed81`. An entry describing work its commit lacks is the same defect as a comment describing a check the
+code does not make: the log is read as evidence, and wrong evidence is worse than none. Corrected in place, with the note
+that `e2f866b`'s *subject* is the AUDIT heading (a `-F` file whose first line was a heading), which a pushed commit cannot
+fix.
+
+**And `xcc.exe` disappearing was not the disk.** While reviewing, `target/release/xcc.exe` vanished seconds after each
+build and a freshly copied copy exited 126 ("Permission denied"). I freed 5.5 GB - `target/debug/incremental` alone was
+3.4 GB, so the cleanup was overdue - and the binary ran again, and I wrote "it *was* the disk". It was not: 火绒 (Huorong)
+had been quarantining the compiler, and the user turned it off at the same moment. Two variables, one conclusion, and the
+conclusion was the wrong one - the same mistake as `M115`'s broken instrument, in a place I was not even measuring.
+
+Both facts are worth keeping: the disk *is* tight (`D:` at 99% with 2.4 GB free before the cleanup), and a compiler that
+writes PE files is a thing antivirus software stops. A build that vanishes between two commands is a hypothesis to test by
+copying the binary somewhere else, not a conclusion to publish because freeing space made it work once.
+
+223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 38 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M153 - 2026-11-28 - the branch CI has been on, measured
 
 The question `M152` could only guess at now has an answer, and it is not the one the project believed:
@@ -855,6 +886,15 @@ at is true of the code, and what was false was my claim about CI, which `M152` i
 
 223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 38 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
 bcc20-sys; fmt and clippy clean.
+
+**Correction, added while reviewing this entry.** The paragraph above says the test was relaxed; the *commit that carries
+this entry does not contain that change*. The edit went somewhere the commit did not carry, so CI re-ran the same assertion
+and failed the same way, and the fix landed in `e88ed81` with a message that says so. Two things follow, both worth keeping:
+an entry that describes work its commit does not contain is the same defect as a comment that describes a check the code
+does not make - the log has to be read as evidence, and evidence that is wrong is worse than none; and the commit's own
+subject is the AUDIT heading (`### M152 - ...`), because `-F` was given a file whose first line was a heading. The body is
+right, the subject is a heading, and a pushed commit cannot be renamed.
+
 
 ### M151 - 2026-11-28 - the census that found one, in a fixture that passes
 

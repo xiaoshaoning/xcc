@@ -100,7 +100,14 @@ fn run_fixture_with(
             )
         });
 
-    // **The census, made a gate.** A name nothing declares is taken to be a function returning
+    // **The census, made a gate.** (It reads the *message text*, which is the only handle a
+    // diagnostic offers - and that is safe here in a way a regex over disassembly is not, because the
+    // wording is pinned: `tests/parse.rs`'s
+    // `an_undeclared_function_is_a_warning_and_its_result_is_an_int` asserts a warning containing
+    // "is not declared" for a call with no declaration. Change the sentence and that test fails, so
+    // this filter cannot quietly stop matching.)
+    //
+    // A name nothing declares is taken to be a function returning
     // `int` - in C99 that is a constraint violation and this compiler warns rather than stopping,
     // because real code does it - and a 64-bit result truncated to 32 still looks like a number.
     // That is how `xxhash` produced a different hash from clang's build with nothing to see, and how
