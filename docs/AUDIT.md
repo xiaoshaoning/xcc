@@ -799,7 +799,9 @@ On generated code xcc is *faster* than clang - 272 against 752 ms per 1 000 func
 compiler is slow"; it is something about sqlite's shape (many declarations, deep expressions, 266 000 lines).
 
 **And the scaling is superlinear**, which is the half worth acting on: per-1 000-function cost 272 / 267 / 309 / 369 / 628
-at n = 2 000 / 4 000 / 8 000 / 16 000 / 32 000, against clang's flat 752 / 705 / 707 / 796. Preprocessing is linear, and
+at n = 2 000 / 4 000 / 8 000 / 16 000 / 32 000, against clang's flat 752 / 705 / 707 / 796 over the four sizes it was given
+(clang at 32 000 was not run - `PLAN.md` says `n/a` where the number is missing, rather than leaving a reader to assume one).
+Preprocessing is linear, and
 `--explain` (front end + lowering + allocation, no encoder) shows the same acceleration, so the term is in the front end or
 the lowering. The shape says *bad algorithm* rather than *constant factor*; the honest half is that algorithm and memory
 locality curve the same way over 16x, and choosing between them needs a stage timer. `PLAN.md` now carries the numbers, the
@@ -809,8 +811,11 @@ boundary, and the instrument to build next (`--time-report`, clang's `-ftime-rep
 takes one input - every fixture "compiled" in ~130 ms, which is the process floor. Windows Python's `/tmp` is `C:	mp`, not
 bash's `/tmp`, so four generated files did not exist and every "compile" was a fast not-found. And `-w` is not a flag this
 compiler has, so a whole scaling series timed usage errors: flat at ~105 ms, which reads exactly like a very fast linear
-compiler. All three were caught by asking for the exit code and the object size, which every number above now does -
-**a timing harness that does not check the exit code measures the error path, and the error path is fast.**
+compiler. **None of the three was caught by the harness itself** - the first was noticed because 9.6 MB in 128 ms is
+absurd, the second because `ls` could not find a file the harness had just written, the third by running the command and
+reading its message. What every number above now does is check the exit code and the object size *before* reporting a time,
+which is the harness catching what my attention caught three times in a row: **a timing harness that does not check the
+exit code measures the error path, and the error path is fast.**
 
 223 unit, 58 parser, 64 exe, 18 real, 6 invalid, 1 crt, 38 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
 bcc20-sys; fmt and clippy clean.

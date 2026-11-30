@@ -1356,8 +1356,9 @@ encoder or the object writer.
 
 **What is and is not established.** The shape is superlinear, which is the "bad algorithm" class rather than a constant
 factor - but algorithm and memory locality produce the same curve over this range, and choosing between them needs a
-*stage* timer. The one module-wide pass that could be quadratic (`cir::pass::unused::remove`) is a worklist over a
-`HashMap` and is not it.
+*stage* timer. One candidate was ruled out **by reading, not by measuring**: `cir::pass::unused::remove` - the only
+module-wide pass with a name that suggests it - is a worklist over a `HashMap`, which is linear on inspection. That is the
+weakest kind of evidence this document allows, and it is written here as "looks linear" rather than "is not it".
 
 **The next step, named rather than guessed.** A `--time-report` flag (clang's `-ftime-report`, same convention) printing
 per-stage wall times for preprocess / parse / CIR passes / lower / regalloc / encode / object. It has to be a flag and not
