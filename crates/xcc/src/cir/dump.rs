@@ -1,13 +1,12 @@
 //! `cir` written down.
 //!
-//! A textual dump from the first commit, for two reasons ADR-002 gives: a harness can compare
-//! two back ends' text, and a person can read what the front end produced without a debugger.
-//! The format is stable enough to be pinned by tests, and it is the only thing here that needs
-//! the name table.
+//! **Two audiences, and they have separated.** `instruction` is production: it is what `--explain` prints, and what
+//! `cir_listing` hands to the `--explain` report. The *whole-module* dump (`dump`, `dump_func`, `terminator`) is a test's
+//! instrument - three tests in `cir/mod.rs` pin the text a hand-built function writes - so it is `#[cfg(test)]` and a
+//! release build does not carry it. The module doc used to say a harness could compare two back ends' text and that a person
+//! could read it without a debugger; `--explain` is what that person uses now, and no harness ever did.
 
-// **The whole-module dump is a test's instrument now** - `--explain` is the way a person reads what the front end wrote,
-// and `instruction` is the one function here production calls. So its imports are a test's too, and the module's names
-// for the pieces only a dump mentions are gated with them rather than left unused in a release build.
+// The imports the whole-module dump needs are a test's too, and gated with it.
 #[cfg(test)]
 use std::fmt::Write;
 

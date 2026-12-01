@@ -786,6 +786,29 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M175 - 2026-11-28 - the comment that contradicted the doc above it
+
+Review of the README row and the dead-code probe. Three findings, all of them text that had stopped being true.
+
+**`dump.rs` had two module docs in disagreement.** The `//!` block still said what it said in the first commit - "a harness
+can compare two back ends' text, and a person can read what the front end produced without a debugger... stable enough to be
+pinned by tests" - while the `//` comment I added one commit earlier said the whole-module dump is a test's instrument now.
+Both were in the same file, twelve lines apart, and the newer one was right: `--explain` is what a person uses, no harness
+ever called `dump`, and the only callers are three tests. The `//!` block now says that, and the inline comment shrank to the
+one thing it still knew that the block does not (why the imports are gated).
+
+**The README row claimed the tests measure time.** "time is where the 223 unit tests and 14 fixtures say it is" - the tests
+say nothing about time, and there were fifteen fixtures by then, not fourteen. It reads as a measurement now (442 ms of the
+4.3 s, and the other five passes are the rest) because it is one.
+
+**And a number that was already stale on the day it was written.** The row I added in `M174` said "14 fixtures" while the
+fifteenth had landed two commits earlier - a stale count inside the row whose own purpose is to stop the project writing
+numbers it has not measured. The readme gates (`the_readme_quotes_the_ratchet`, `the_readme_names_the_headers_that_ship`)
+did not catch it, because neither of them counts fixtures.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys, 1 allocation ratchet; fmt and clippy clean.
+
 ### M174 - 2026-11-28 - the allow that hid eight things, most of them test support
 
 Two jobs done together, because the first one asked for the second.
