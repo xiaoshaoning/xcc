@@ -975,12 +975,48 @@ impl Encoder<'_> {
         &mut self,
         dst: VReg,
         left: VReg,
-        right: VReg,
+        right: Operand,
         left_shift: bool,
         arithmetic: bool,
         size: u8,
         signed: bool,
     ) {
+        // **A constant count is an immediate**: `C1 /digit ib`, one instruction where the register
+        // form needs the count in `%cl` (a `mov`) and the instruction itself. `D1 /digit` is the same
+        // operation with the count implied to be 1, which is one byte fewer.
+        if let Operand::Immediate(count) = right {
+            let digit = match (left_shift, arithmetic) {
+                (true, _) => 4,      // shl
+                (false, true) => 7,  // sar
+                (false, false) => 5, // shr
+            };
+            // **Three cases collapse into one, exactly as in `binary_immediate`**: compute in the
+            // destination's register, move the operand in, or move in to `rax` for a spilled
+            // destination. No scratch is asked for, because a shift's allocator contract reserves none
+            // for a constant count - asking for one here panicked with "an operation is holding both
+            // scratch registers already" the first time this ran on real C.
+            let source = self.read(left);
+            let target = self.destination(dst);
+            if target != source {
+                self.mov_reg(target, source);
+            }
+            self.prefix_w(Reg(0), target);
+            if count == 1 {
+                self.byte(0xD1);
+                self.modrm(3, digit, target);
+            } else {
+                self.byte(0xC1);
+                self.modrm(3, digit, target);
+                self.byte(count as u8);
+            }
+            self.canonicalise(target, size, signed);
+            self.write(dst, target);
+            self.release();
+            return;
+        }
+        let Operand::Value(right) = right else {
+            unreachable!("an immediate returned above")
+        };
         // The count goes to `rcx` because the instruction reads it there, so it is read *into* that
         // register rather than into a scratch and moved: a function with parameters and a shift has
         // no allocatable register left at all, so every operand is spilled - and reading the count

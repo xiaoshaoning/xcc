@@ -1455,11 +1455,25 @@ differential corpus (stdout and exit status must match `clang` at both Cranelift
       an add. The `mix` shape is made of multiplies.
 - [ ] **7. Tail calls for self-recursion.** `return f(args)` where `f` is the enclosing function becomes a
       jump to the entry after copying the parameters. O1-standard, small, and it removes a frame per call.
-- [ ] **8. The allocator seam.** `M127` measured the copies: 492 register-to-register moves, 93% of them
-      ABI-forced, and only **one** removable by coalescing. So this is *last*, not first - and it is the
-      item that needs SSA (or live-range splitting) rather than another local tweak.
+- [ ] **8. The allocator seam - and the measurement says this is FIRST, not last.** `M127` measured the
+      copies (492 register-to-register moves, 93% ABI-forced, one coalescible) and this plan put the seam
+      last on that basis. That reasoning was about *copies*, and the gap is not copies: it is **block
+      parameters going through frame slots**. A loop-carried variable is a block parameter, the lowering
+      writes it to a slot on every edge and reads it back at the top of the block, so a two-variable loop
+      pays four to six memory operations per iteration that `clang -O0` does not. Measured on the `mix`
+      loop: 26 instructions against clang -O0's 16, with the shift fix below taking it to 23.
+      What it needs is the SSA-elimination problem proper: register block parameters plus **parallel
+      copies on edges with cycle breaking**, or live-range splitting in the allocator. It is the biggest
+      single item and the plan's ordering was wrong about it.
 - [ ] **9. A peephole in the encoder.** `mov dst, src` where both are already the same register;
-      `lea 0(%reg)` as a plain `mov`. Cheap, and it is where the encoder already knows both sides.
+      `lea 0(%reg)` as a plain `mov`; and **the zero-extension after a 32-bit operation when the consumer
+      only reads 32 bits** - three of the `mov %r9d,%r9d` in the `mix` loop are of that kind, because the
+      machine value is 64 bits and only the type table knows the C value is 32.
+- [x] **9a. Immediates for shifts and multiplies.** Done for shifts (`2026-12-01`): `x >> 13` used to cost
+      `mov $0xd,%r8d` + `mov %r8,%rcx` + `shr %cl`, and is one `shr $0xd,%r8` now - three instructions
+      fewer in the `mix` loop, **2% on that shape** measured back to back (309-312 ms against 303), with
+      the corpus, the encoder tests and the differential gate unchanged. `imul $imm` is not done: the
+      `mov $0x19660d,%r9d` before the multiply is still there, and it is the same shape.
 
 **Order matters**: 1, 2 and 6 are what the benchmark rewards; 3 and 4 are what real programs reward; 5 and 7
 are cheap and safe; 8 is the expensive one that must be measured before it is believed.

@@ -353,6 +353,16 @@ impl FunctionLowering<'_> {
                     Inst::Compare { right, .. } => {
                         carryable.insert(*right);
                     }
+                    // **A shift is a `Binary` in `cir` and has an `imm8` field of its own in the
+                    // encoder** (`C1 /digit ib`), so its count may travel too - a different encoding
+                    // from the `81` group above, and the same question.
+                    Inst::Binary {
+                        op: BinOp::Shl | BinOp::Shr,
+                        right,
+                        ..
+                    } => {
+                        carryable.insert(*right);
+                    }
                     _ => {}
                 }
             }
@@ -713,7 +723,15 @@ impl FunctionLowering<'_> {
                     BinOp::Shl | BinOp::Shr => Op::Shift {
                         dst,
                         left,
-                        right: self.reg_for(*right),
+                        // **A constant count is an `shl $n, reg`**, which is what `clang -O0` emits and
+                        // what this compiler did not: `x >> 13` cost a `mov` to materialise the 13 and
+                        // another to move it to `%cl`. The `imm8` field is one byte, so a count of 256
+                        // or more keeps the register form - and x86 masks the count anyway, so the two
+                        // forms agree for every constant C lets a program write.
+                        right: match self.immediates.get(right) {
+                            Some(bits) if *bits < 256 => Operand::Immediate(*bits),
+                            _ => Operand::Value(self.reg_for(*right)),
+                        },
                         right_signed: signed,
                         left_shift: *op == BinOp::Shl,
                         size,

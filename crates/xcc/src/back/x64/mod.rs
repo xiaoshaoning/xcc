@@ -272,10 +272,15 @@ pub(crate) enum Op {
         signed: bool,
     },
     /// `<<`, or a right shift that is arithmetic or logical by the operand's type.
+    ///
+    /// **The count is an [`Operand`]**, so a constant count is `shl $n, reg` and a computed one is
+    /// `shl %cl, reg`. It used to be a register unconditionally, which made `x >> 13` cost a `mov` to
+    /// materialise the 13 and another to move it to `%cl` - two instructions per shift in a hot loop,
+    /// found when level 2 was measured against `clang -O0` and lost by 28% on a mixing loop.
     Shift {
         dst: VReg,
         left: VReg,
-        right: VReg,
+        right: Operand,
         right_signed: bool,
         left_shift: bool,
         size: u8,
@@ -511,10 +516,14 @@ impl Op {
                 read.extend(right.register());
                 read
             }
-            Op::Shift { left, right, .. }
-            | Op::Divide { left, right, .. }
+            Op::Divide { left, right, .. }
             | Op::FloatBinary { left, right, .. }
             | Op::FloatCompare { left, right, .. } => vec![*left, *right],
+            Op::Shift { left, right, .. } => {
+                let mut read = vec![*left];
+                read.extend(right.register());
+                read
+            }
             Op::LoadFloat { base, .. } => vec![*base],
             Op::StoreFloat { base, src, .. } => vec![*base, *src],
             Op::FloatConvert { src, .. } => vec![*src],

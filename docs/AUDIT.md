@@ -786,6 +786,43 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M178 - 2026-12-01 - the shift that cost three instructions, and the plan's ordering being wrong
+
+`clang -O0` beats level 2 by 28% on two of the benchmark's three shapes, so the first job is to catch
+*that* before O1 is talked about. The measurement split it by shape: `bytes` we already win (94 ms against
+114), and `mix` and `calls` lose - both hot loops.
+
+The `mix` loop, ours against clang -O0's: **26 instructions against 16**, and the three causes are
+different kinds of thing.
+
+**A constant shift count was a register.** `x >> 13` emitted `mov $0xd,%r8d`, `mov %r8,%rcx`, `shr %cl` -
+three instructions where x86 has `C1 /5 ib`, one. `Op::Shift` took a `VReg`; it takes an `Operand` now,
+`carried_constants` knows a shift may carry its count (a `Binary` with `Shl`/`Shr` in `cir`, a different
+encoding in the encoder), and a count of one byte or more uses `D1`/`C1`. Measured back to back - the
+machine had drifted 10% between runs, which is why it is an interleaved A/B and not two numbers: **309-312
+ms against 303**, three instructions fewer, corpus and encoder tests unchanged.
+
+The first version of it **panicked** with "an operation is holding both scratch registers already": the
+shift's allocator contract reserves `rcx` for the count and a spare for a spilled result, and a *constant*
+count needs neither - so asking for a scratch broke an invariant that only exists for the register form.
+`binary_immediate` already solved the same shape (compute in the destination, move in, or use `rax` for a
+spill), and the fix was to do that instead.
+
+**And the plan's ordering was wrong, which is the finding worth keeping.** `PLAN.md` put the allocator
+seam *last* because `M127` measured only one coalescible copy in 492. But the gap is not copies: it is
+**block parameters in frame slots**. A loop-carried variable is a block parameter; every edge writes it to
+a slot and every block entry reads it back, so a two-variable loop pays four to six memory operations per
+iteration that `clang -O0` does not. The seam is the largest single item for loops and the checklist now
+says so, at the position the measurement puts it in rather than the one an earlier measurement about a
+different thing suggested.
+
+The third cause is untouched and named: `imul $imm` (the multiplier is still materialised each iteration,
+the same shape as the shift) and the `mov %r9d,%r9d` zero-extensions after every 32-bit operation, three
+per iteration here.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 41 CLI, 5 hostile, 6 x64, 1 pp gate, 1
+differential (418 ran), 4 bcc20-sys, 1 allocation ratchet; fmt and clippy clean.
+
 ### M177 - 2026-12-01 - the reader that classified by absence, and the unit compiled twice
 
 Review of the level-0 link, which is the largest change in a while. Two real bugs in the reader and two
