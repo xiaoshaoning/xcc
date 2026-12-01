@@ -1395,6 +1395,95 @@ What a level-0 program still does not carry: unwind tables and lines (the object
 **Acceptance**: met - `--opt-level 0 hello.c` links and runs, `--map` says why it cannot at level 0,
 `_Thread_local` is refused by name, and the corpus comparison above is the behavioural evidence.
 
+## O1 in this compiler's own back end: what it is, and the checklist, 2026-12-01
+
+**Where we stand, measured on `crates/xcc/tests/microbench.c`** (a mix loop, a 4 MB memory walk, and a
+function called 30 million times - all six build the same program and print the same three values):
+
+```
+                        runtime     .text      vs clang -O1   vs clang -O0
+  xcc level 0           251 ms      553 B         1.29x         0.98x
+  xcc level 1           239 ms      478 B         1.23x         0.93x
+  xcc level 2 (default) 347 ms      744 B         1.78x         1.36x
+  clang -O0             256 ms      530 B
+  clang -O1             195 ms      214 B
+  clang -O2             192 ms      450 B
+```
+
+Three readings, and they point in different directions:
+
+1. **An O1 compiler already ships: `--opt-level 1`**, Cranelift's `speed` level, 1.23x clang -O1's
+   runtime. It is not *our* optimiser, and it refuses four C shapes (`va_arg`, a run-time stack
+   allocation, a `gs:` read, a `double` in a variadic call), so a program needing one of them must take
+   the slower level.
+2. **Level 2 - the default - is worse than `clang -O0`**: 1.36x its runtime and 744 B against 530. The
+   reason is structural rather than a matter of "not optimising enough": no SSA, a linear-scan allocator
+   over seven callee-saved registers, six passes that do not cross a block boundary, and no inlining.
+   Cranelift's *unoptimising* level (251 ms) beats us for the same reason.
+3. **O1 is not "O2 with less"**: clang -O1's `.text` is *smaller* than -O2's (214 against 450), because
+   -O2 unrolls and vectorises. So the bar for calling level 2 "O1" includes **not growing code**.
+
+**The goal**, stated as a measurement rather than a feeling: level 2 within **1.3x `clang -O1` on the
+microbenchmark**, with the corpus behaving exactly as it does now, and `.text` **below** today's ceiling
+- not above it.
+
+### The checklist
+
+Each item is a pass or a back-end change, with what it buys and how it is held. **Every one is gated by
+the same three things**, so they are not repeated: the `cir` verifier after every pass, the 418-program
+differential corpus (stdout and exit status must match `clang` at both Cranelift levels), and the
+`tests/allocations.rs` ratchet for anything that changes how much is allocated.
+
+- [ ] **1. Inline small functions.** The `calls` shape here is decided entirely by it: 30 million calls
+      to a one-line function. Needs a call graph, a size rule (callee under N instructions, or called
+      once), body cloning with value renumbering, and parameter/return substitution. *Bought*: the
+      benchmark's `calls` term; *held*: a test where a tiny function's call disappears from the
+      listing, plus the corpus.
+- [ ] **2. SCCP instead of `fold`.** Today folding is a per-block fixpoint, so a constant that crosses a
+      block boundary is never propagated. Sparse conditional constant propagation subsumes `fold` and
+      removes the `truth` pass's reason to exist as a separate step. *Bought*: dead branches after a
+      constant condition, which is most of what an optimiser removes in real C. *Held*: the folding
+      tests already in `cir::pass`, which count instructions before and after.
+- [ ] **3. GVN/CSE.** Value numbering keyed by (operation, operands, type). Catches the repeated address
+      arithmetic and the repeated loads that `char *p` loops generate - the shape `M126` found surviving
+      as `lea 0x0(%rip)` and as repeated `mov`s.
+- [ ] **4. DSE and store forwarding.** Generalise `mem2reg`'s `address_chains` to memory that is not
+      promotable: a store to a slot nothing reads again, or a load that a store just before it answers.
+- [ ] **5. LICM.** Natural loops from back edges (the dominator tree and the frontier already exist, in
+      `mem2reg`), hoisting what is safe: no memory write, no trapping operation, operands loop-invariant.
+- [ ] **6. Strength reduction and induction variables.** `x * 7` as shift/add; `i * k + c` inside a loop as
+      an add. The `mix` shape is made of multiplies.
+- [ ] **7. Tail calls for self-recursion.** `return f(args)` where `f` is the enclosing function becomes a
+      jump to the entry after copying the parameters. O1-standard, small, and it removes a frame per call.
+- [ ] **8. The allocator seam.** `M127` measured the copies: 492 register-to-register moves, 93% of them
+      ABI-forced, and only **one** removable by coalescing. So this is *last*, not first - and it is the
+      item that needs SSA (or live-range splitting) rather than another local tweak.
+- [ ] **9. A peephole in the encoder.** `mov dst, src` where both are already the same register;
+      `lea 0(%reg)` as a plain `mov`. Cheap, and it is where the encoder already knows both sides.
+
+**Order matters**: 1, 2 and 6 are what the benchmark rewards; 3 and 4 are what real programs reward; 5 and 7
+are cheap and safe; 8 is the expensive one that must be measured before it is believed.
+
+### The other half of "being an O1 compiler", which is not optimisation
+
+A user choosing O1 wants *their program*, at O1 quality. Today that is impossible for four shapes, and
+O1-quality-but-refused is not O1:
+
+- [ ] **The four Cranelift refusals do not exist at level 2** - `va_arg`, a run-time stack allocation, a
+      `gs:`/`fs:` read, a `double` in a variadic call. So "O1 quality" has to arrive **in level 2**, not
+      by pointing at level 1. This is the reason the checklist above is about the owned back end.
+- [ ] **Level 0/1 programs carry no unwind tables** (Cranelift's objects have none and
+      `back/x64/coff_read` records that), so nothing can unwind through them.
+- [ ] **`_Thread_local` is refused below level 2** by name (it needs `_tls_index`, which this linker does
+      not define).
+
+### What would make the word "O1" honest
+
+The measurement above, re-run and recorded in `AUDIT.md`, under these conditions: level 2 within 1.3x
+`clang -O1` on `microbench.c`, the corpus agreeing 438/439 as it does today, `.text` for the 422
+comparable corpus programs **lower** than the current ceiling, and `--time-report` showing that the new
+passes did not cost more compile time than the quality they buy.
+
 ## Compile time: the first measurement, 2026-11-28
 
 **Where it stands.** `sqlite3.c` (9.6 MB, one unit) takes **9 531 ms** through `-c --opt-level 2` against `clang -c`'s
