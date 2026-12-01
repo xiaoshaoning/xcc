@@ -51,6 +51,10 @@ unsafe impl GlobalAlloc for Counting {
         ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
         unsafe { System.realloc(ptr, layout, new_size) }
     }
+
+    // `alloc_zeroed` is deliberately not implemented: the trait's default calls **`self.alloc`** and
+    // then zeroes, so a zeroed allocation is counted by the method above. A method here would count it
+    // twice.
 }
 
 #[global_allocator]
@@ -79,6 +83,9 @@ fn a_small_compile_allocates_a_bounded_number_of_times() {
          something now allocates per token or per line"
     );
 
+    // **The whole pipeline, so it contains the 306 above** - `compile` preprocesses first. What this
+    // second ceiling bounds is a compile's total, not the front end's share of it; a fix to the front
+    // end moves both numbers, which is the point of pinning both.
     let before = ALLOCATIONS.load(Ordering::Relaxed);
     Compile::new(Options::default())
         .compile("t.c", SOURCE)

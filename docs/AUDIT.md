@@ -786,6 +786,27 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M169 - 2026-11-28 - the count that contains the other count
+
+Review of the allocation ratchet, which is local-only and unreviewed until now.
+
+**`compile` already contains the 306.** The test pins two numbers - 306 to preprocess, 559 to compile a three-line program -
+and the doc read as if they were two shares of one total. They are not: `Compile::compile` preprocesses first, so 559
+*includes* 306 and the front end's own share is 253. The comment at the second measurement says so, because the difference
+decides what a reader concludes: a number that looks like "the rest" and is really "the whole".
+
+**And one thing was confirmed rather than assumed**: `alloc_zeroed` is not implemented on the counting allocator, which
+looks like an omission and is not - the trait's default calls `self.alloc` and then zeroes, so a zeroed allocation is counted
+by the method above, and a method of its own would count it twice. Written next to the impl, because "the method that is
+missing" is exactly the shape a future reader would helpfully add.
+
+What the review confirmed about the ratchet itself: the counting allocator is the only `#[global_allocator]` in that test
+binary, both measurements run on a fresh `Compile`, the ceilings (600 and 1 100) carry about 2x headroom over 306 and 559 -
+enough that a doubling breaks and small drift does not - and the numbers are reproduced on three consecutive runs.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys, 1 allocation ratchet; fmt and clippy clean.
+
 ### M168 - 2026-11-28 - the performance number that can be a gate
 
 Every measurement this arc made was a **duration**, and every duration was unusable as a gate: it depends on the runner, which
