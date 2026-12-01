@@ -284,7 +284,7 @@ impl Compile {
             // its units - so a link that assigned here would print the last unit's passes beside
             // every unit's preprocess.
             Ok((_, times)) => {
-                self.timings.passes.add(times);
+                self.timings.passes.merge(times);
                 None
             }
             Err((function, broken)) => Some((function, broken)),

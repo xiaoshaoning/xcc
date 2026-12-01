@@ -38,6 +38,49 @@ pub struct Changes {
     pub simplified: usize,
 }
 
+/// The passes [`optimise`] runs, in the order it runs them.
+///
+/// **One list.** The report, the per-pass rows, the sums and the accumulation all read [`Pass::ALL`],
+/// so a pass cannot be added to the pipeline and forgotten by the report, or timed and forgotten by a
+/// sum. The first version of this had six named fields, a `rows()` that listed them again and an
+/// `add()` that added them a third time - three places holding one fact, which is the shape this
+/// whole review pass exists to remove.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Pass {
+    Unused,
+    Prune,
+    Mem2Reg,
+    Truth,
+    Fold,
+    Dce,
+}
+
+impl Pass {
+    /// Every pass, in the order they run. The one list.
+    pub const ALL: [Pass; 6] = [
+        Pass::Unused,
+        Pass::Prune,
+        Pass::Mem2Reg,
+        Pass::Truth,
+        Pass::Fold,
+        Pass::Dce,
+    ];
+
+    /// How the pass is spelled in a report, and in the verifier's message (`checked` is given the
+    /// same name, which is why the two cannot disagree).
+    pub fn name(self) -> &'static str {
+        match self {
+            Pass::Unused => "unused",
+            Pass::Prune => "prune",
+            Pass::Mem2Reg => "mem2reg",
+            Pass::Truth => "truth",
+            Pass::Fold => "fold",
+            Pass::Dce => "dce",
+        }
+    }
+}
+
 /// **How long each pass took**, per function, summed over the module.
 ///
 /// It is here rather than beside `Timings` because it is the passes' own fact, and because it was
@@ -45,30 +88,16 @@ pub struct Changes {
 /// to find that `mem2reg` was 10.7 s of sqlite's 19, and `M158` timed the back end the same way. A
 /// scratch instrument used twice is an instrument to ship.
 ///
-/// Six rows, one per pass in [`optimise`], in the order they run. The verifier that runs after each
-/// one is inside the row of the pass it checks, because that is where its cost belongs: it is the
-/// price of running that pass, not a pass of its own.
+/// The verifier that runs after each pass is inside the row of the pass it checks, because that is
+/// where its cost belongs: it is the price of running that pass, not a pass of its own.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct PassTimes {
-    pub unused: std::time::Duration,
-    pub prune: std::time::Duration,
-    pub mem2reg: std::time::Duration,
-    pub truth: std::time::Duration,
-    pub fold: std::time::Duration,
-    pub dce: std::time::Duration,
-}
+pub struct PassTimes([std::time::Duration; Pass::ALL.len()]);
 
 impl PassTimes {
-    /// The passes' share of a compile, in the order they run.
-    pub fn rows(&self) -> [(&'static str, std::time::Duration); 6] {
-        [
-            ("unused", self.unused),
-            ("prune", self.prune),
-            ("mem2reg", self.mem2reg),
-            ("truth", self.truth),
-            ("fold", self.fold),
-            ("dce", self.dce),
-        ]
+    /// Add one pass's time. `pass` is the enum rather than a field name, so a pass that is added to
+    /// the pipeline cannot be silently unmeasurable.
+    pub fn record(&mut self, pass: Pass, elapsed: std::time::Duration) {
+        self.0[pass as usize] += elapsed;
     }
 
     /// Add another unit's times to these.
@@ -76,18 +105,22 @@ impl PassTimes {
     /// A link compiles several units through one pipeline, and the other stages *sum* them - so this
     /// one must too. It used to be assigned, which made a link report the last unit's passes beside
     /// every unit's preprocess: two halves of one table measuring different things.
-    pub fn add(&mut self, other: PassTimes) {
-        self.unused += other.unused;
-        self.prune += other.prune;
-        self.mem2reg += other.mem2reg;
-        self.truth += other.truth;
-        self.fold += other.fold;
-        self.dce += other.dce;
+    pub fn merge(&mut self, other: PassTimes) {
+        for index in 0..self.0.len() {
+            self.0[index] += other.0[index];
+        }
+    }
+
+    /// The passes' share of a compile, in the order they run.
+    pub fn rows(&self) -> impl Iterator<Item = (&'static str, std::time::Duration)> + '_ {
+        Pass::ALL
+            .iter()
+            .map(|pass| (pass.name(), self.0[*pass as usize]))
     }
 
     /// The sum, which is what `--time-report` prints as `passes`.
     pub fn total(&self) -> std::time::Duration {
-        self.rows().iter().map(|(_, value)| *value).sum()
+        self.0.iter().sum()
     }
 }
 
@@ -124,7 +157,7 @@ pub fn optimise(
     let mut times = PassTimes::default();
     let clock = std::time::Instant::now();
     let removed = unused::remove(module, names);
-    times.unused = clock.elapsed();
+    times.record(Pass::Unused, clock.elapsed());
     let mut changes = Changes {
         functions: removed,
         ..Changes::default()
@@ -145,21 +178,21 @@ pub fn optimise(
         // in another, which is a broken function by the verifier's lights and nobody's fault.
         let clock = std::time::Instant::now();
         checked(func, &module.types, "prune", prune::run).map_err(fail)?;
-        times.prune += clock.elapsed();
+        times.record(Pass::Prune, clock.elapsed());
         let before = mem2reg::count_memory(func);
         let clock = std::time::Instant::now();
         changes.slots += checked(func, &module.types, "mem2reg", |func| {
             mem2reg::run(func, &module.types)
         })
         .map_err(fail)?;
-        times.mem2reg += clock.elapsed();
+        times.record(Pass::Mem2Reg, clock.elapsed());
         let after = mem2reg::count_memory(func);
         changes.memory += before.saturating_sub(after);
         // A condition's truth test goes first: it is the one pass that *removes* a comparison rather
         // than folding it, and what it leaves is what the branch can carry.
         let clock = std::time::Instant::now();
         changes.simplified += checked(func, &module.types, "truth", truth::run).map_err(fail)?;
-        times.truth += clock.elapsed();
+        times.record(Pass::Truth, clock.elapsed());
         // Folding runs after `mem2reg`, because promotion is what turns a local's value into a
         // constant in the first place.
         let clock = std::time::Instant::now();
@@ -167,11 +200,11 @@ pub fn optimise(
             fold::run(func, &module.types)
         })
         .map_err(fail)?;
-        times.fold += clock.elapsed();
+        times.record(Pass::Fold, clock.elapsed());
         // Folding is what makes instructions dead, so this runs last and to a fixpoint of its own.
         let clock = std::time::Instant::now();
         changes.dead += checked(func, &module.types, "dce", dce::run).map_err(fail)?;
-        times.dce += clock.elapsed();
+        times.record(Pass::Dce, clock.elapsed());
     }
     Ok((changes, times))
 }

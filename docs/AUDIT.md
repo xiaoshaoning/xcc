@@ -786,6 +786,38 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M167 - 2026-11-28 - the pass list that lived in three places
+
+Review of the per-pass timings, before it went anywhere. The behaviour was right - a link now sums its units, the rows add
+up to their total - and the *shape* was the defect this review pass exists for.
+
+`PassTimes` began as six named fields, plus a `rows()` that listed them again, plus an `add()` that added them a third
+time. Three places holding one fact, and the failure mode is silent: a seventh pass added to the pipeline would compile,
+run, and be invisible in the report while missing from every sum. The fix is one list:
+
+```rust
+pub enum Pass { Unused, Prune, Mem2Reg, Truth, Fold, Dce }
+impl Pass {
+    pub const ALL: [Pass; 6] = [...];          // the one list
+    pub fn name(self) -> &'static str { ... }  // and the one spelling of each
+}
+pub struct PassTimes([Duration; Pass::ALL.len()]);
+```
+
+`record(Pass::Mem2Reg, elapsed)` replaces `times.mem2reg += …`, so the pass being timed is a *value* rather than a field
+name; `rows()`, `total()` and `merge()` all iterate the same array, so the report, the sum and the accumulation cannot
+disagree. `Pass::name` is also the string `checked(..., "mem2reg", ...)` is given for the verifier's message, so the report
+cannot name a pass the verifier would name differently.
+
+**And the awkward branch is gone.** The error path built an `Option` only to match on it one line later; `optimise`'s result
+is now matched once, with the failure case returning directly, and `self.timings.passes.merge(times)` in the success arm.
+
+The measurement is unchanged where it matters - sqlite's `mem2reg` is 334 ms of 3 108 on this run against 487 of 4 189 on
+the last, both about 11% of a total that moves with the machine.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys; fmt and clippy clean.
+
 ### M166 - 2026-11-28 - the table whose two halves measured different things
 
 Review of the per-pass timings, and it found one real defect - in a link.
