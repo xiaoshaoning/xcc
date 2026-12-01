@@ -786,6 +786,40 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M168 - 2026-11-28 - the performance number that can be a gate
+
+Every measurement this arc made was a **duration**, and every duration was unusable as a gate: it depends on the runner, which
+this project rejected once already. An **allocation count** is different - it is a property of this code - so
+`crates/xcc/tests/allocations.rs` pins it with a counting `GlobalAlloc`:
+
+```
+  int main(void) { int a = 1; return a; }     preprocess 306   compile 559
+```
+
+and the ceilings are 600 and 1 100: not "the number", but a floor a doubling would break. Checked both ways - lowering either
+to 200 fails with `preprocessing … allocated 306 times, past 200: something now allocates per token or per line`.
+
+**The attribution that motivated it, from the CLI** (where the same source costs 602 and 836, and the extra is the CLI's own
+work):
+
+```
+                          preprocess only   whole compile
+  int main(void){...}            602              836
+  sqlite3.c                1 706 941       18 218 634
+```
+
+So preprocessing is **9%** of sqlite's allocations and the front end and back end are **91%** - about 68 allocations per line
+of C. That is where a future improvement would go, and it is a bigger change than this session should start: the count is
+spread across `cir` construction and six passes, each of which builds its own small maps per function.
+
+**And the test caught its own mis-calibration.** The first ceilings were 1 200 and 1 700, taken from the *CLI's* numbers
+while the test measures through `Compile::new` - no CLI, no object file, no host include search - so the gate was calibrated
+against a measurement 50% above the thing it checks. That is `M160`'s lesson about two numbers that look alike, and it was
+found by reading the failure message rather than the passing run.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys, **1 allocation ratchet**; fmt and clippy clean.
+
 ### M167 - 2026-11-28 - the pass list that lived in three places
 
 Review of the per-pass timings, before it went anywhere. The behaviour was right - a link now sums its units, the rows add
