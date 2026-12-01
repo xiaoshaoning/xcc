@@ -1334,8 +1334,9 @@ docs/                      ADR, this plan
 
 **The goal.** `xcc t.c --opt-level 0` should write a `.exe`. Today it refuses: "linking needs
 `--opt-level=2`: the Cranelift back end keeps its sections to itself". Level 1 is Cranelift with its
-optimiser on, and on the benchmark in this file it produces code **19% faster than this compiler's own
-back end** (277 ms against 343 on the three-shape benchmark, `clang -O2` at 197). Making Cranelift
+optimiser on, and it produces code **19% faster than this compiler's own back end**: 277 ms against
+343, with `clang -O2` at 197, on `crates/xcc/tests/microbench.c` - a mix loop, a 4 MB memory walk and a
+function called 30 million times, run by hand because a duration is not a gate. Making Cranelift
 linkable is therefore the cheapest quality the project has left.
 
 **What a Cranelift object actually contains** - measured with `objdump` on `xcc -c --opt-level 0`, which
@@ -1367,9 +1368,11 @@ relocation kinds, no unwind tables, no line table. The work is a *reader*, not a
 **The known gaps the reader will have to live with**, both from the measurement above: a level-0
 program has **no `.pdata`**, so Windows cannot unwind through it (code that does not throw is
 unaffected; a `catch` or a debugger's stack walk is not), and it has **no line table**, so `--map` has
-nothing to say. `_Thread_local` at level 0 is the open question: Cranelift reaches TLS through
-`_tls_index`, which this linker does not define - the runtime's per-thread block is this compiler's own
-mechanism, so a TLS object at level 0 may need refusing by name rather than mis-linking.
+nothing to say. `_Thread_local` at level 0 is the open question, **checked in the source rather than assumed**:
+`cranelift-object`'s COFF backend declares `_tls_index` as an undefined TLS symbol
+(`backend.rs:608`, `SymbolKind::Tls`, size 32), and this linker defines no such thing - the runtime's
+per-thread block is this compiler's own mechanism. So a `_Thread_local` at level 0 needs refusing by
+name rather than mis-linking.
 
 **Acceptance**: `xcc --opt-level 0 hello.c` writes an exe that prints and exits correctly; the
 differential corpus runs at level 0 through the linker as well as through `--run`; and `--map` at
