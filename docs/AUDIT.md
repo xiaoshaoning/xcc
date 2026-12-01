@@ -808,11 +808,14 @@ been put side by side:
   codegen     ours 3249  vs clang 1319   (2.5x)
 ```
 
-**The gap is code generation, and that is not where a C compiler usually loses**: our front end is within 20% of clang's
-while our back end and optimizer together cost 2.5 times clang's - and clang's number *includes* its optimizing codegen,
-while ours does no optimization at all. Naive code generation should be far cheaper than optimizing code generation; ours is
-two and a half times dearer. The pass breakdown from `M165` says the same thing at a smaller scale: `mem2reg` alone is 503 ms
-of the 1 290 the passes take, against an LLVM IR pipeline of 284.
+**The gap is code generation, and that is not where a C compiler usually loses.** The comparison is coarse on purpose:
+our four stages are disjoint, clang's are not - its phases nest, and the four above sum to 2 541 ms against a stated 2 468,
+because "machine code generation" already contains instruction selection, the register allocator and the assembly printer. So
+the claims it supports are order-of-magnitude ones: the front ends are within 20% of each other (1 482 against 1 222), while
+our pass pipeline and back end together cost 2.5x clang's codegen (3 249 against 1 319) - and clang's figure *includes* its
+optimizing codegen, while ours does no optimization at all. Naive code generation should be far cheaper than optimizing code
+generation; ours is two and a half times dearer. The pass breakdown from `M165` says the same at a smaller scale: `mem2reg`
+alone is 503 ms of the 1 290 the passes take, against an LLVM IR pipeline of 284.
 
 **And `M168` says what to do about it**: 91% of this compiler's allocations are in the front end and back end, about 68 per
 line of C. A back end that allocates that much per line is paying for its own bookkeeping at every instruction - which is the
