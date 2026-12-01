@@ -22,6 +22,7 @@
 //! - this file is the seam: refusal type, the entry point, and the tests that say the seam fits.
 
 pub(crate) mod coff;
+pub(crate) mod coff_read;
 pub(crate) mod encode;
 pub(crate) mod load;
 pub(crate) mod lower;

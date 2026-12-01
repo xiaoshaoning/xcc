@@ -351,7 +351,13 @@ pub(crate) fn image(
     opt_level: u8,
 ) -> Result<Option<x64::coff::Image>, LoweringError> {
     if opt_level < 2 {
-        return Ok(None);
+        // **A Cranelift unit is linked from its own object file.** The linker wants an `Image`; the
+        // optimizing path hands out a finished COFF object, so it is read back - see `coff_read`,
+        // which also records what such an object does *not* carry (unwind tables, line tables).
+        let lowered = object(module, names, false, opt_level)?;
+        let image = x64::coff_read::image(&lowered.bytes)
+            .map_err(|message| LoweringError::not_lowered(message, crate::diag::Span::at(0)))?;
+        return Ok(Some(image));
     }
     let image = x64::image(module, names)
         .map_err(|gap| LoweringError::not_lowered(format!("{gap}"), gap.span))?;

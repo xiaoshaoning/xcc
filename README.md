@@ -60,9 +60,16 @@ Stated here rather than discovered later.
   section, written by this back end and by Cranelift's (`write_data_addr` / `write_function_addr`).
   What is still refused is a file-scope initialiser that is *not* constant (`int h = g + 2;`), which
   is a job for a startup prologue this compiler does not generate ([ADR-004](docs/ADR-004-data.md)).
-- **A link goes through this compiler's own back end, so it is `--opt-level=2`.** Levels 0 and 1 are
-  Cranelift's, which keeps its sections to itself and cannot hand an image to a linker; a link at
-  another level says so and suggests `-c` rather than quietly compiling at the level nobody asked for.
+- **A link works at every level.** Levels 0 and 1 hand the linker a Cranelift object, which
+  `back/x64/coff_read` reads back into the image a link needs: `.text`, `.data`/`.rdata`/`.bss`
+  concatenated at their alignments, functions and objects from the symbol table, and the two
+  relocation kinds an object carries (`rel32` and an absolute `addr64` in code). Two things such a
+  program does not get, because the object has neither: **unwind tables** (nothing can unwind through
+  a level-0 frame) and a **line table** (so `--map` is refused below 2). `_Thread_local` below 2 is
+  refused by name - Cranelift reaches a thread's object through `_tls_index`, which this linker does
+  not define - and the C runtime is always lowered at level 2, because it is the program's platform
+  and its `printf` front end is variadic. Measured: **438 of the 439 corpus programs that link at both
+  levels behave identically**, the exception being `pp_pptr`'s stack address.
 - **`--run` runs at every level, including this compiler's own back end.** `--opt-level=2 --run` loads
   the code the encoder made, applies its relocations in memory, and calls it - so the constructs that only
   level 2 compiles (`va_arg`, a floating-point variadic argument, a file-scope address) run in process

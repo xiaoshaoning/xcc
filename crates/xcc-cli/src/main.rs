@@ -101,8 +101,11 @@ struct Args {
     /// 110-127 at `0` on a 649-line corpus file. `--explain` is the one exception: what it prints is
     /// Cranelift's own listing, so it means level 0 unless one is asked for.
     ///
-    /// A link goes through level 2 whether or not it is asked for - and another level with a link is
-    /// refused rather than quietly served by the level the user did not choose.
+    /// **A link works at every level.** Levels 0 and 1 link a Cranelift object, which this compiler
+    /// reads back (`back::x64::coff_read`); level 2 links its own code. Two differences below 2: such
+    /// a program carries **no unwind tables** (Cranelift's object has none, so nothing can unwind
+    /// through it), and **no line table**, so `--map` is refused. The C runtime is always lowered at
+    /// level 2 - it is the program's platform, and Cranelift has no signature for `va_arg`.
     #[arg(long = "opt-level", value_name = "N")]
     opt_level: Option<u8>,
 
@@ -299,17 +302,16 @@ fn compile_command_line() -> ExitCode {
     // prints is Cranelift's own listing, so a level that does not go through Cranelift has nothing to
     // show - and asking for the explanation is asking for that listing.
     let default_level = if args.explain { 0 } else { 2 };
-    let opt_level = match (linking, args.opt_level) {
-        (_, Some(2)) => 2,
-        (true, None) => 2,
-        (true, Some(level)) => {
-            eprintln!(
-                "xcc: linking lowers with this compiler's own back end, which is `--opt-level=2`, not {level}; pass -c to compile at another level"
-            );
-            return ExitCode::from(2);
-        }
-        (false, level) => level.unwrap_or(default_level),
-    };
+    // **Every level links now**: a link at 0 or 1 lowers through Cranelift and reads its object file
+    // back (`back::x64::coff_read`). What a level below 2 cannot do is carry lines, because that
+    // object has no line table - so `--map` says so instead of printing an empty map.
+    let opt_level = args.opt_level.unwrap_or(default_level);
+    if args.map && opt_level < 2 {
+        eprintln!(
+            "xcc: --map needs `--opt-level=2`: a Cranelift object carries no line table, so a level-{opt_level} program has no lines to name"
+        );
+        return ExitCode::from(2);
+    }
     let format = xcc::Format::from(args.format);
     if linking {
         return link(&args, format, opt_level);

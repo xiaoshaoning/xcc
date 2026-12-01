@@ -545,6 +545,71 @@ fn the_time_report_names_every_stage_and_still_writes_the_object() {
     );
 }
 
+/// **A link at `--opt-level 0` writes a program that runs.** It used to be refused - "the Cranelift
+/// back end keeps its sections to itself" - and the way it links now is a reader: the object Cranelift
+/// writes is read back into the image this linker wants (`back::x64::coff_read`). Three things are
+/// checked, because each one was wrong at some point while the reader was being built:
+///
+/// - a global that is **uninitialised** lives in `.bss`, which has a size and no bytes in the object -
+///   copying the bytes alone gave the next section the same offset and the program printed nothing;
+/// - an **absolute address in code** (Cranelift takes `printf`'s address rather than calling it
+///   directly) needs the image base added, where a `rel32` does not;
+/// - and the runtime is lowered at level 2 whatever the program asks for, because its `printf` front
+///   end is variadic.
+#[test]
+fn a_program_links_and_runs_at_opt_level_zero() {
+    let temp = Temp::new("level-zero-link");
+    let source = temp.write(
+        "t.c",
+        "#include <stdio.h>
+         int total[2];
+         int main(void) {
+             total[0] = 40;
+             total[1] = 2;
+             printf(\"%d\\n\", total[0] + total[1]);
+             return total[0];
+         }
+",
+    );
+    let exe = temp.path().join("t.exe");
+    let output = run(xcc()
+        .arg("--opt-level")
+        .arg("0")
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let ran = run(&mut Command::new(&exe));
+    let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert_eq!(ran.status.code(), Some(40), "{out}");
+    assert_eq!(out.replace('\r', ""), "42\n");
+}
+
+/// `--map` below level 2 is refused rather than printing an empty map: a Cranelift object has no line
+/// table, so there are no lines to name.
+#[test]
+fn the_map_flag_says_why_it_needs_level_two() {
+    let temp = Temp::new("map-level-zero");
+    let source = temp.write(
+        "t.c",
+        "int main(void) { return 0; }
+",
+    );
+    let output = run(xcc()
+        .arg("--opt-level")
+        .arg("0")
+        .arg("--map")
+        .arg(&source)
+        .arg("-o")
+        .arg(temp.path().join("t.exe")));
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("no line table"),
+        "{}",
+        stderr(&output)
+    );
+}
+
 #[test]
 fn a_static_function_nothing_reaches_cannot_fail_the_link() {
     let temp = Temp::new("dead-static");
@@ -666,14 +731,20 @@ int b_counter(void) { return counter; }
 }
 
 #[test]
-fn a_link_at_another_level_says_which_one_it_needs() {
-    let temp = Temp::new("linklevel");
-    let source = temp.write("t.c", "int main(void) { return 0; }\n");
-    let output = run(xcc().arg(&source).args(["--opt-level=1"]));
-    assert_eq!(output.status.code(), Some(2));
+fn a_thread_local_at_level_zero_says_which_level_lays_it_out() {
+    let temp = Temp::new("tlslevel");
+    let source = temp.write(
+        "t.c",
+        "_Thread_local int x = 1;\nint main(void) { return x; }\n",
+    );
+    let output = run(xcc().arg("--opt-level=0").arg(&source));
+    // Exit 1, like every other "not lowered" refusal: it is a fact about the program, not about how
+    // the command line was written - which is what would make it 2.
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let message = stderr(&output);
+    assert!(message.contains("_Thread_local"), "{message}");
+    assert!(message.contains("_tls_index"), "{message}");
     assert!(message.contains("--opt-level=2"), "{message}");
-    assert!(message.contains("pass -c"), "{message}");
 }
 
 #[test]

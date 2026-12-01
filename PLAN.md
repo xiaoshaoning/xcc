@@ -1330,7 +1330,7 @@ docs/                      ADR, this plan
   is still "use clang".
 
 
-## Linking at level 0 and 1: measured, not yet built, 2026-12-01
+## Linking at level 0 and 1: built, 2026-12-01
 
 **The goal.** `xcc t.c --opt-level 0` should write a `.exe`. Today it refuses: "linking needs
 `--opt-level=2`: the Cranelift back end keeps its sections to itself". Level 1 is Cranelift with its
@@ -1374,9 +1374,26 @@ nothing to say. `_Thread_local` at level 0 is the open question, **checked in th
 per-thread block is this compiler's own mechanism. So a `_Thread_local` at level 0 needs refusing by
 name rather than mis-linking.
 
-**Acceptance**: `xcc --opt-level 0 hello.c` writes an exe that prints and exits correctly; the
-differential corpus runs at level 0 through the linker as well as through `--run`; and `--map` at
-level 0 says why it cannot.
+**Built, and what the build cost.** `xcc --opt-level 0 t.c` writes a program that runs, and **438 of
+the 439 corpus programs that link at both levels behave identically** (`pp_pptr` prints a stack address,
+which differs between any two builds). Three defects were found by running it rather than by reading
+it, and each is worth knowing because each was invisible in a different way:
+
+1. **`.bss` has a size and no bytes.** Copying a section's contents gave the *next* section the same
+   offset, so a program with an uninitialised global had its format string land on top of the global
+   and printed nothing - with every exit code correct.
+2. **An absolute address in code needs the image base** added, where a `rel32` does not (it is a
+   difference). `movabs $0xfe60` called into the middle of nothing; the disassembly is what showed it.
+3. **The C runtime must be lowered at level 2 whatever the program asks for.** Its `printf` front end
+   uses `va_arg`, which Cranelift cannot express - so the failure surfaced as a *link* error in
+   `main.c`, which read as a linker problem for a while. The unit's level is now captured per unit,
+   not read back from `self.options` after it is restored.
+
+What a level-0 program still does not carry: unwind tables and lines (the object has neither), so
+`--map` is refused and nothing can unwind through it.
+
+**Acceptance**: met - `--opt-level 0 hello.c` links and runs, `--map` says why it cannot at level 0,
+`_Thread_local` is refused by name, and the corpus comparison above is the behavioural evidence.
 
 ## Compile time: the first measurement, 2026-11-28
 

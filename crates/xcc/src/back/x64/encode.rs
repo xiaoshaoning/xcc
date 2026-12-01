@@ -41,10 +41,24 @@ fn commutative(op: BinOp) -> bool {
 /// A place in the text that names a symbol, which the object file resolves.
 #[derive(Debug)]
 pub(crate) struct Relocation {
-    /// Where in the text the four-byte displacement is.
+    /// Where in the text the field is.
     pub offset: u32,
     /// The symbol it points at.
     pub symbol: String,
+    /// How many bytes the field is and how it is filled. This encoder writes only
+    /// [`RelocKind::Rel32`]; a COFF object from Cranelift also carries eight-byte absolute
+    /// addresses inside `.text` - a function's address taken into a register - which is the one new
+    /// shape linking learned when the second back end became linkable.
+    pub kind: RelocKind,
+}
+
+/// How a text relocation is patched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RelocKind {
+    /// `IMAGE_REL_AMD64_REL32`: a signed displacement from the byte after the field.
+    Rel32,
+    /// `IMAGE_REL_AMD64_ADDR64`: an eight-byte absolute address, which Windows must relocate.
+    Abs64,
 }
 
 /// What one function became.
@@ -594,6 +608,7 @@ impl Encoder<'_> {
                 self.relocations.push(Relocation {
                     offset: self.code.len() as u32,
                     symbol: symbol.clone(),
+                    kind: RelocKind::Rel32,
                 });
                 self.bytes(&[0, 0, 0, 0]);
                 self.write(*dst, register);
@@ -1826,6 +1841,7 @@ impl Encoder<'_> {
         self.relocations.push(Relocation {
             offset: self.code.len() as u32,
             symbol: "__xcc_tls_template".to_owned(),
+            kind: RelocKind::Rel32,
         });
         self.bytes(&[0, 0, 0, 0]);
         self.call("__xcc_tls");
@@ -1938,6 +1954,7 @@ impl Encoder<'_> {
         self.relocations.push(Relocation {
             offset: self.code.len() as u32,
             symbol,
+            kind: RelocKind::Rel32,
         });
         self.bytes(&[0, 0, 0, 0]);
     }
@@ -1947,6 +1964,7 @@ impl Encoder<'_> {
         self.relocations.push(Relocation {
             offset: self.code.len() as u32,
             symbol: name.to_string(),
+            kind: RelocKind::Rel32,
         });
         self.bytes(&[0, 0, 0, 0]);
     }

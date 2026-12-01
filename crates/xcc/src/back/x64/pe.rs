@@ -161,6 +161,9 @@ struct Program<'a> {
     unwind: coff::UnwindLayout,
     /// The offsets in `.data` that hold an absolute address, which `.reloc` must describe.
     addr64: Vec<u32>,
+    /// The same for `.text`: empty for code this compiler emits, non-empty for a Cranelift object,
+    /// where a function's address is a register immediate.
+    text_addr64: Vec<u32>,
     /// Where the entry point is, from `.text`'s start.
     entry: u32,
     /// How many bytes one thread's copy of every `_Thread_local` object is. The runtime allocates
@@ -229,6 +232,7 @@ impl<'a> Program<'a> {
             data: Vec::new(),
             unwind: coff::unwind_layout(&[]),
             addr64: Vec::new(),
+            text_addr64: Vec::new(),
             entry: 0,
             thread_block: 0,
         };
@@ -491,17 +495,36 @@ impl<'a> Program<'a> {
                         .ok_or_else(|| LinkError::Undefined {
                             name: relocation.symbol.clone(),
                         })?;
-                    // `rel32` is measured from the byte after the four-byte displacement, and it is
-                    // *written* at the unit's own place in `.text` - a second unit's code starts
-                    // where the first one ended, and patching at its unit-relative offset would put
-                    // its displacement inside the first unit's instructions.
-                    let place = sections.text.address
-                        + self.unit_text[index]
-                        + function.start
-                        + relocation.offset;
-                    let displacement = i64::from(target) - i64::from(place) - 4;
+                    // Both fields are *written* at the unit's own place in `.text` - a second unit's
+                    // code starts where the first one ended, and patching at its unit-relative
+                    // offset would put the value inside the first unit's instructions.
                     let at = (self.unit_text[index] + function.start + relocation.offset) as usize;
-                    self.text[at..at + 4].copy_from_slice(&(displacement as i32).to_le_bytes());
+                    match relocation.kind {
+                        // Measured from the byte after the four-byte displacement.
+                        crate::back::x64::encode::RelocKind::Rel32 => {
+                            let place = sections.text.address
+                                + self.unit_text[index]
+                                + function.start
+                                + relocation.offset;
+                            let displacement = i64::from(target) - i64::from(place) - 4;
+                            self.text[at..at + 4]
+                                .copy_from_slice(&(displacement as i32).to_le_bytes());
+                        }
+                        // **An absolute address in code**, which only a Cranelift object produces.
+                        // It gets what an `ADDR64` in `.data` gets: the address, and an entry in
+                        // `.reloc` so Windows can move it.
+                        crate::back::x64::encode::RelocKind::Abs64 => {
+                            // **`IMAGE_BASE`, exactly as the data side does it**: `target` is an
+                            // address *within the image*, and an eight-byte field needs the base
+                            // added. A `REL32` does not - it is a difference - which is why this
+                            // only appeared once a Cranelift object put an address in code:
+                            // `movabs $0xfe60` instead of `$0x14000fe60`, and a call to nowhere.
+                            let absolute = IMAGE_BASE + u64::from(target);
+                            self.text[at..at + 8].copy_from_slice(&absolute.to_le_bytes());
+                            self.text_addr64
+                                .push(self.unit_text[index] + function.start + relocation.offset);
+                        }
+                    }
                 }
             }
             // An address in an object is absolute, and `.reloc` tells the loader to fix it if the
@@ -1135,12 +1158,17 @@ impl<'a> Writer<'a> {
     /// `.reloc`: the addresses in `.data`, page by page.
     fn base_relocations(&self) -> Vec<u8> {
         let mut pages: BTreeMap<u32, Vec<u16>> = BTreeMap::new();
-        for offset in &self.program.addr64 {
-            let address = self.sections.data.address + offset;
+        let add = |address: u32, pages: &mut BTreeMap<u32, Vec<u16>>| {
             pages
                 .entry(address & !0xFFF)
                 .or_default()
                 .push(((address & 0xFFF) as u16) | (REL_BASED_DIR64 << 12));
+        };
+        for offset in &self.program.addr64 {
+            add(self.sections.data.address + offset, &mut pages);
+        }
+        for offset in &self.program.text_addr64 {
+            add(self.sections.text.address + offset, &mut pages);
         }
         let mut block = Vec::new();
         for (page, entries) in pages {

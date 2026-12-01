@@ -786,6 +786,52 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M176 - 2026-12-01 - the link that refused for a year, and the three bugs that only running it found
+
+`xcc t.c --opt-level 0` printed "linking needs `--opt-level=2`: the Cranelift back end keeps its sections
+to itself". That was true and it was also the cheapest quality the project had left: level 1 is Cranelift
+with its optimiser on, measured at **19% faster code** than this compiler's own back end (277 ms against
+343 on `tests/microbench.c`, `clang -O2` at 197). Every level links now.
+
+**The work was a reader, not an interpreter.** A Cranelift object for this target is `.text` + `.data`
+with `REL32` relocations in the code and `ADDR64` in both the code and the data, and nothing else - no
+`.pdata`, no `.xdata`, no `.debug$S` (measured with `objdump` before anything was written). So
+`back/x64/coff_read.rs` reads the object back with the `object` crate that wrote it, and the linker
+learned one new shape: **an eight-byte absolute address inside `.text`**, which this compiler's own
+encoder never emits, patched like a `.data` `ADDR64` and given a `.reloc` page entry.
+
+**Three bugs, each found by running a program rather than by reading the code** - and each invisible in
+a different way, which is why they are all here:
+
+1. **`.bss` has a size and no bytes.** Concatenating sections by their *contents* gave the next section
+   the same offset, so a program with an uninitialised global had its format string land on top of the
+   global: `printf("%d
+", g[0])` printed **nothing**, with the exit code correct. The symptom pointed
+   at `printf`, and the cure was `data.resize` to the section's declared size.
+2. **An absolute address in code needs `IMAGE_BASE` added**; a `rel32` does not, because it is a
+   difference - which is why a year of level-2 programs never needed the fact. The disassembly said it
+   in one line: `movabs $0xfe60` where it should have been `$0x14000fe60`.
+3. **The runtime must be lowered at level 2 whatever the program asks for.** Its `printf` front end uses
+   `va_arg`, which Cranelift cannot express, so a level-0 link failed *inside `main.c`* and read as a
+   linker problem. And then the fix did not work, because the unit's level was read from `self.options`
+   **after it was restored** - one variable read one line too late, and the error message was identical.
+
+**The evidence, measured over the whole corpus rather than a fixture:**
+
+```
+  439 programs link at both levels
+  438 behave identically (same stdout, same exit code)
+    1 differs: pp_pptr, which prints a stack address - already NOT_COMPARABLE
+```
+
+Two things a level-0 program does not carry, and both are Cranelift's state rather than a choice made
+here: **no unwind tables**, so nothing unwinds through it, and **no line table**, so `--map` is refused
+below 2 rather than printing an empty map. `_Thread_local` below 2 is refused by name - `cranelift-object`
+declares `_tls_index` (`backend.rs:608`), and this linker defines no such thing.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, **41 CLI** (+2), 5 hostile, 6 x64, 1 pp gate, 1
+differential (418 ran), 4 bcc20-sys, 1 allocation ratchet; fmt and clippy clean.
+
 ### M175 - 2026-11-28 - the comment that contradicted the doc above it
 
 Review of the README row and the dead-code probe. Three findings, all of them text that had stopped being true.

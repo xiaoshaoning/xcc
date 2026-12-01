@@ -320,15 +320,25 @@ impl Compile {
     /// keeps its sections to itself.
     pub fn link(&mut self, units: &[(&str, &str)]) -> Result<Artifact, Diagnostics> {
         self.timings = Timings::default();
+        // **Every level links now.** Level 2 links this compiler's own code; levels 0 and 1 link a
+        // Cranelift object read back by `back::x64::coff_read`, which is what used to be the reason
+        // this refusal existed. What a level-0 program does *not* carry is unwind info and a line
+        // table, because the object has neither - `--map` says so rather than printing an empty map.
         if self.options.opt_level < 2 {
-            return Err(Diagnostics::new(
-                vec![Diagnostic::error(
-                    "linking needs `--opt-level=2`: the Cranelift back end keeps its sections to itself, so a unit lowered by it cannot be linked",
-                )
-                .with_file("link")
-                .with_span(Span::at(0))],
-                Vec::new(),
-            ));
+            for unit in units {
+                let (name, source) = *unit;
+                let probe = self.front_end(name, source)?;
+                if probe.0.globals.iter().any(|global| global.thread) {
+                    return Err(Diagnostics::new(
+                        vec![Diagnostic::error(
+                            "`_Thread_local` at `--opt-level 0`/`1`: Cranelift reaches a thread's object through `_tls_index`, which this linker does not define - link at `--opt-level=2`, which lays the per-thread block out itself",
+                        )
+                        .with_file(name)
+                        .with_span(Span::at(0))],
+                        Vec::new(),
+                    ));
+                }
+            }
         }
         let mut images = Vec::new();
         let mut sources = Vec::new();
@@ -346,6 +356,13 @@ impl Compile {
         // by the C99 copy of `tests/crt.rs` failing the moment `threads.h` joined the runtime.
         let runtime_options = Options {
             standard: crate::CStandard::C11,
+            // **The runtime is the program's platform, not part of it**, so it is lowered by this
+            // compiler's own back end whatever level the program asks for. The reason is not
+            // preference: `main.c` implements `printf`'s variadic front end with `va_arg`, and
+            // Cranelift has no signature for one. A level-0 program is therefore Cranelift code
+            // calling a level-2 runtime - which is what a `crt0` compiled by a different compiler
+            // would be, and it keeps the flag's promise about *the program*.
+            opt_level: 2,
             ..self.options.clone()
         };
         for (name, source) in runtime.iter().copied().chain(units.iter().copied()) {
@@ -358,11 +375,16 @@ impl Compile {
             // failed front end would otherwise leave the whole `Compile` compiling in the runtime's
             // dialect, which is a state leak a caller would meet as a strange `_Static_assert`.
             let saved = std::mem::replace(&mut self.options, options);
+            // **The unit's level, read before the options are put back.** It was read after, so the
+            // runtime - compiled at level 2 on purpose - was lowered at the program's level and
+            // refused with `va_arg in the Cranelift back end`, which read as a linker problem for a
+            // while. One variable, captured where it belongs.
+            let level = self.options.opt_level;
             let compiled = self.front_end(name, source);
             self.options = saved;
             let (module, preprocessed, warnings) = compiled?;
             diagnostics.extend(warnings);
-            match crate::back::image(&module, preprocessed.names(), self.options.opt_level) {
+            match crate::back::image(&module, preprocessed.names(), level) {
                 Ok(Some(mut image)) => {
                     // **A unit's file indices start at zero**, so a program of two units has two
                     // `h.h`s at index 1. Rebasing here - where the file table is built - keeps that
@@ -374,7 +396,7 @@ impl Compile {
                     files.extend(preprocessed.files.clone());
                     images.push(image)
                 }
-                Ok(None) => unreachable!("the level was checked above"),
+                Ok(None) => unreachable!("every level lowers to an image now"),
                 Err(error) => {
                     let message = match error.not_lowered {
                         Some(_) => format!("not lowered at `--opt-level=2`: {error}"),
