@@ -786,6 +786,38 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M177 - 2026-12-01 - the reader that classified by absence, and the unit compiled twice
+
+Review of the level-0 link, which is the largest change in a while. Two real bugs in the reader and two
+shapes worth removing.
+
+**A symbol was a function when its section was *not* one of mine.** The reader built its function list with
+`match starts.get(&section) { None => functions.push(...) }` - so any symbol in a section the reader
+skips (`.pdata`, `.debug$S`, `.tls`) became a *function* at its own offset. Nothing in Cranelift's current
+output lands there, which is exactly what makes it dangerous: the day a section appears, the linker
+resolves names to garbage instead of saying it cannot. A function is now a symbol **in `.text`**, tested
+by name, and a symbol in an unrecognised section is dropped by name rather than mistaken for something.
+
+**Every object inherited the whole data section's alignment.** `DataSymbol::align` was the maximum over
+every data section, which is true of none of them individually - a `double` and a `char` in the same
+`.data` got the same answer. The layout table now carries `(offset, alignment)` per section, because
+both are facts about the same section.
+
+**And `_Thread_local` was found by compiling the program twice.** The refusal ran a `front_end` pass over
+every unit to look for one `global.thread` flag, then the real pass compiled them all again. The check
+belongs where the module already exists - inside the loop that lowers it - and now costs nothing.
+
+Two smaller things: the padding of a `.bss` section is `data.resize(base + want, 0)` after the offset is
+recorded, rather than a `max` over a second hash lookup that had to be read twice to be understood; and
+`thread: false` on a Cranelift data symbol now says why it is not a lie (the refusal above runs first).
+
+**What the review confirmed**: 438 of 439 corpus programs behave identically at level 0 and level 2 after
+the changes (the exception is `pp_pptr`'s stack address), the `--map` refusal and the `_Thread_local`
+message both fire, and the whole suite is green - `223` unit, `41` CLI, `418` differential, `6` x64.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 41 CLI, 5 hostile, 6 x64, 1 pp gate, 1
+differential (418 ran), 4 bcc20-sys, 1 allocation ratchet; fmt and clippy clean.
+
 ### M176 - 2026-12-01 - the link that refused for a year, and the three bugs that only running it found
 
 `xcc t.c --opt-level 0` printed "linking needs `--opt-level=2`: the Cranelift back end keeps its sections

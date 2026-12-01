@@ -324,22 +324,6 @@ impl Compile {
         // Cranelift object read back by `back::x64::coff_read`, which is what used to be the reason
         // this refusal existed. What a level-0 program does *not* carry is unwind info and a line
         // table, because the object has neither - `--map` says so rather than printing an empty map.
-        if self.options.opt_level < 2 {
-            for unit in units {
-                let (name, source) = *unit;
-                let probe = self.front_end(name, source)?;
-                if probe.0.globals.iter().any(|global| global.thread) {
-                    return Err(Diagnostics::new(
-                        vec![Diagnostic::error(
-                            "`_Thread_local` at `--opt-level 0`/`1`: Cranelift reaches a thread's object through `_tls_index`, which this linker does not define - link at `--opt-level=2`, which lays the per-thread block out itself",
-                        )
-                        .with_file(name)
-                        .with_span(Span::at(0))],
-                        Vec::new(),
-                    ));
-                }
-            }
-        }
         let mut images = Vec::new();
         let mut sources = Vec::new();
         // Every file of every unit, in the order the spans index them.
@@ -384,6 +368,25 @@ impl Compile {
             self.options = saved;
             let (module, preprocessed, warnings) = compiled?;
             diagnostics.extend(warnings);
+            // **A `_Thread_local` cannot be linked below level 2.** Cranelift reaches a thread's object
+            // through `_tls_index`, which this linker does not define; level 2 lays the per-thread
+            // block out itself. Asked here, where the module already exists, rather than by a second
+            // front-end pass over every unit - the first version compiled the whole program twice to
+            // look for one word.
+            if level < 2 {
+                // The runtime is exempt only in the sense that it has no thread-local object; if it
+                // ever gains one the same rule applies, and the message names the unit.
+                if module.globals.iter().any(|global| global.thread) {
+                    return Err(Diagnostics::new(
+                        vec![Diagnostic::error(
+                            "`_Thread_local` at `--opt-level 0`/`1`: Cranelift reaches a thread's object through `_tls_index`, which this linker does not define - link at `--opt-level=2`, which lays the per-thread block out itself",
+                        )
+                        .with_file(name)
+                        .with_span(Span::at(0))],
+                        preprocessed.files.clone(),
+                    ));
+                }
+            }
             match crate::back::image(&module, preprocessed.names(), level) {
                 Ok(Some(mut image)) => {
                     // **A unit's file indices start at zero**, so a program of two units has two

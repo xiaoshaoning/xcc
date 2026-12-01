@@ -41,7 +41,11 @@ pub(crate) fn image(bytes: &[u8]) -> Result<Image, String> {
     // an `ObjectSection` by its own index, and the two conventions are one apart: keying on `.0`
     // matched each symbol against the *previous* section, so a format string in `.rdata` resolved to
     // a variable in `.data` and `printf` printed nothing while every exit code agreed.
-    let mut starts: std::collections::HashMap<SectionIndex, u32> = std::collections::HashMap::new();
+    // **A section's offset *and* its alignment**, because both are facts about the same section and
+    // every object in it inherits the alignment: a `double` in `.data` and a byte in the one before it
+    // must not be laid out the same way.
+    let mut starts: std::collections::HashMap<SectionIndex, (u32, u32)> =
+        std::collections::HashMap::new();
     for section in file.sections() {
         let body = section.data().map_err(|error| format!("{error}"))?;
         if section.name().unwrap_or("") == ".text" {
@@ -59,18 +63,15 @@ pub(crate) fn image(bytes: &[u8]) -> Result<Image, String> {
         while data.len() as u32 % here != 0 {
             data.push(0);
         }
-        starts.insert(section.index(), data.len() as u32);
+        let base = data.len();
+        starts.insert(section.index(), (base as u32, here));
         // **`.bss` has a size and no bytes.** An uninitialised global is laid out by the object with
         // `size` and an empty body, so copying the body alone gave the next section the *same* offset -
         // and a program whose globals were uninitialised printed nothing, because `.data`'s format
-        // string had landed on top of them. Zeroes for the difference, which is what `.bss` means.
+        // string had landed on top of them. Padded to the declared size, which is what `.bss` means.
         let want = usize::try_from(section.size()).unwrap_or(body.len());
         data.extend_from_slice(body);
-        data.resize(
-            data.len()
-                .max(*starts.get(&section.index()).unwrap_or(&0) as usize + want),
-            0,
-        );
+        data.resize(base + want.max(body.len()), 0);
     }
     while data.len() % 8 != 0 {
         data.push(0);
@@ -102,21 +103,31 @@ pub(crate) fn image(bytes: &[u8]) -> Result<Image, String> {
         let offset = u32::try_from(symbol.address()).unwrap_or(0);
         let external = symbol.is_global() || symbol.is_weak();
         match starts.get(&section) {
-            None => functions.push(Placed {
-                name,
-                external,
-                start: offset,
-                relocations: Vec::new(),
-            }),
-            Some(base) => objects.push(DataSymbol {
+            // **`.text` is the code, and the section it is in decides - not "any section I did not
+            // concatenate".** Inferring a function from the absence of a data offset classified a
+            // symbol in `.pdata` or `.tls` as a function at its own offset, which linked garbage the
+            // moment such a section appeared.
+            Some((base, align)) => objects.push(DataSymbol {
                 size: u32::try_from(symbol.size()).unwrap_or(0),
-                align,
+                align: *align,
+                // A Cranelift object's thread-local is reached through `_tls_index`, which this
+                // linker does not define; `Compile::link` refuses `_Thread_local` below level 2
+                // before a unit gets here, so nothing reaches this field as a lie.
                 thread: false,
                 name,
                 offset: base + offset,
                 external,
                 tentative: false,
             }),
+            None if is_text_section(&file, section) => functions.push(Placed {
+                name,
+                external,
+                start: offset,
+                relocations: Vec::new(),
+            }),
+            // A symbol in a section this linker has no place for: `.pdata`, `.debug$S`, `.tls`.
+            // Named and dropped rather than mistaken for something.
+            None => continue,
         }
     }
 
@@ -126,7 +137,7 @@ pub(crate) fn image(bytes: &[u8]) -> Result<Image, String> {
     let mut data_relocations: Vec<DataRelocation> = Vec::new();
     for section in file.sections() {
         let body = section.data().map_err(|error| format!("{error}"))?;
-        let base = starts.get(&section.index()).copied();
+        let base = starts.get(&section.index()).map(|(offset, _)| *offset);
         let is_text = section.name().unwrap_or("") == ".text";
         if base.is_none() && !is_text {
             continue;
@@ -188,6 +199,13 @@ pub(crate) fn image(bytes: &[u8]) -> Result<Image, String> {
         unwind: Vec::new(),
         lines: Vec::new(),
     })
+}
+
+/// Whether `section` is the code section, which is what makes a symbol a function.
+fn is_text_section<'a>(file: &CoffFile<'a>, section: SectionIndex) -> bool {
+    file.section_by_index(section)
+        .map(|section| section.name().unwrap_or("") == ".text")
+        .unwrap_or(false)
 }
 
 /// The little-endian eight-byte value at `at`, when the buffer has one there.
