@@ -111,8 +111,10 @@ int main(void) { return f(1, 2, 3); }
 /// **11 595 measured**, and 11 608 before `M172` turned `mem2reg`'s per-block maps into `Vec`s - a
 /// difference of thirteen allocations, which was the surprise: the per-block collections are 0.1% of
 /// what a thirty-block function costs, so *they* were never where `M171`'s nine million lived. The
-/// ceiling is set from the measured number anyway, because a regression of that shape is still worth
-/// catching; what it cannot do is claim to pin the cost the pass pipeline is actually made of.
+/// ceiling is 8% above the measurement, which is what makes it a per-*statement* regression guard and
+/// **not** a guard on the per-block shape it was written for - thirteen allocations would disappear
+/// inside that headroom. The comment on the assertion says so: a gate must not name a cost it cannot
+/// see.
 const MOST_FOR_MANY_BLOCKS: usize = 12_500;
 
 /// **One test, not three.** The counting allocator sees every thread, and `cargo test` runs test
@@ -153,6 +155,12 @@ fn the_allocation_ratchet() {
     let many = ALLOCATIONS.load(Ordering::Relaxed) - before;
     assert!(
         many <= MOST_FOR_MANY_BLOCKS,
-        "compiling a thirty-block function allocated {many} times, past {MOST_FOR_MANY_BLOCKS}:          a per-block collection has become a map or a heap allocation per block again"
+        // **The message says what this ceiling can catch, and it is not the shape `M172` refuted.** A
+        // per-block map on a thirty-block function costs about *thirteen* allocations - measured, and
+        // 0.1% of 11 595 - so a ceiling 8% above the number cannot see it. What this catches is a
+        // per-*statement* explosion, which is where the count actually lives: ~44 allocations for each
+        // statement added. A gate whose message named the smaller shape would be measuring the
+        // wrong thing and saying so, which is worse than measuring the right one and staying quiet.
+        "compiling a thirty-block function allocated {many} times, past {MOST_FOR_MANY_BLOCKS}:          something now allocates per statement, where the count actually lives"
     );
 }

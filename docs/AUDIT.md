@@ -786,6 +786,38 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M173 - 2026-11-28 - the gate that promised a cost it could not see
+
+Review of the `mem2reg` refactor and the ratchet work, both local-only until now.
+
+**The refactor is right, and the review checked the two ways it could have gone wrong.** `predecessors_of` is computed
+*after* the early return for a function with no promotable slot - the mistake `M157` made and recorded, when hoisting a
+quadratic above that check made small functions six times slower. And the `Vec`-indexed shapes are semantically the ones they
+replace: `dominance_frontiers` dedupes on insert where the `HashSet` did, `children_of` and `successors_of` fill by index
+rather than by key, and the whole suite that exercises promotion (`223` unit tests, the `x64` corpus, all `418` differential
+programs, fifteen fixtures) passes unchanged.
+
+**And the ratchet's own message was wrong** - in exactly the way `M172` had just disproved in the entry beside it. It said:
+
+```
+compiling a thirty-block function allocated N times, past 12 500:
+a per-block collection has become a map or a heap allocation per block again
+```
+
+The per-block shape costs **thirteen** allocations on that source, measured. The ceiling sits 905 above the measurement, so
+the cost it names cannot fail it - a gate claiming to see something 70 times smaller than its own headroom. What the ceiling
+*does* catch is a per-statement explosion, which is where the count actually lives (~44 allocations per added statement).
+Both the constant's doc and the assertion say that now, because a gate that names the wrong cost is the same defect as a
+comment describing a check the code does not make.
+
+The reviewer's other checks: `meet` really was dead in the parent commit (`git show bd200f1:…` has the definition and no
+call site), so the claim that the module-level `allow(dead_code)` hid it stands; both ceilings on the small program (306 and
+559) are unchanged by the refactor; and the new test is one function, because a process-wide counter and `cargo test`'s
+parallel test functions measure each other - the failure that reported 1 666 allocations for a 559-allocation program.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys, 1 allocation ratchet with 3 measurements; fmt and clippy clean.
+
 ### M172 - 2026-11-28 - the hypothesis the counter refuted
 
 `M171` said the pass pipeline's nine million allocations were "the map *plus a heap allocation per block*", and named the fix:
