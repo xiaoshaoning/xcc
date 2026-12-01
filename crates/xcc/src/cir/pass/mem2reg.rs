@@ -68,7 +68,10 @@ pub fn run(func: &mut Func, types: &crate::types::Types) -> usize {
     let tree = func.dominator_tree();
     let successors = successors_of(func);
 
-    let frontiers = dominance_frontiers(func, &tree);
+    // One pass for the predecessors, and the frontier reads them: it used to ask per block, which
+    // was a scan of every block for every block plus a `Vec` per ask.
+    let predecessors = predecessors_of(func);
+    let frontiers = dominance_frontiers(func, &tree, &predecessors);
     let children = children_of(func, &tree);
     let shape = Shape {
         func,
@@ -126,14 +129,14 @@ struct Shape<'a> {
     chains: &'a HashMap<Value, Value>,
     used: &'a HashSet<Value>,
     tree: &'a [Option<Block>],
-    successors: &'a HashMap<Block, Vec<Block>>,
+    successors: &'a [Vec<Block>],
     /// The dominance frontier of every block, computed **once per function**: it depends on the
     /// block graph and the dominator tree, not on which slot is being planned, and building it per
     /// slot was the second quadratic this pass had - the frontier walk is quadratic in blocks, and
     /// sqlite's larger functions have hundreds.
-    frontiers: &'a HashMap<Block, HashSet<Block>>,
+    frontiers: &'a [Vec<Block>],
     /// The dominator tree's children, once, for the same reason.
-    children: &'a HashMap<Block, Vec<Block>>,
+    children: &'a [Vec<Block>],
 }
 
 fn plan_slot(shape: &Shape<'_>, slot: Value, uses: &SlotUse) -> Option<Plan> {
@@ -174,7 +177,7 @@ fn plan_slot(shape: &Shape<'_>, slot: Value, uses: &SlotUse) -> Option<Plan> {
     let mut worklist: Vec<Block> = stores.keys().copied().collect();
     let mut queued: HashSet<Block> = worklist.iter().copied().collect();
     while let Some(block) = worklist.pop() {
-        for meet in frontiers.get(&block).into_iter().flatten().copied() {
+        for meet in frontiers[block.0 as usize].iter().copied() {
             if !phis.insert(meet) {
                 continue;
             }
@@ -221,13 +224,13 @@ fn plan_slot(shape: &Shape<'_>, slot: Value, uses: &SlotUse) -> Option<Plan> {
                         _ => {}
                     }
                 }
-                for successor in successors.get(&block).into_iter().flatten().copied() {
+                for successor in successors[block.0 as usize].iter().copied() {
                     if phis.contains(&successor) {
                         incoming.insert((block, successor), values.last().copied()?);
                     }
                 }
                 frames.push(Frame::Leave(base));
-                for child in children.get(&block).into_iter().flatten().rev() {
+                for child in children[block.0 as usize].iter().rev() {
                     frames.push(Frame::Enter(*child));
                 }
             }
@@ -244,52 +247,38 @@ fn plan_slot(shape: &Shape<'_>, slot: Value, uses: &SlotUse) -> Option<Plan> {
     })
 }
 
-/// The value every predecessor of `block` agrees the slot holds, or `None` when they disagree (a
-/// join the frontier did not predict) or one of them never stores (a path with no value at all).
-fn meet(
-    func: &Func,
-    block: Block,
-    exit: &HashMap<Block, Option<Current>>,
-) -> Result<Option<Current>, ()> {
-    let predecessors = predecessors_of(func, block);
-    if predecessors.is_empty() {
-        // The entry block, or a block nothing jumps to: a value starts where a store put it, so
-        // there is none on entry.
-        return Ok(None);
-    }
-    let mut agreed: Option<Current> = None;
-    for predecessor in predecessors {
-        let Some(value) = exit.get(&predecessor).copied().flatten() else {
-            // One path has no value, so the block has none: a load that needs one vetoes.
-            return Ok(None);
-        };
-        match agreed {
-            None => agreed = Some(value),
-            Some(seen) if seen == value => {}
-            Some(_) => return Err(()),
-        }
-    }
-    Ok(agreed)
-}
-
 /// The dominance frontier of every block: where a value defined in it may meet another from a
 /// different path.
-fn dominance_frontiers(func: &Func, tree: &[Option<Block>]) -> HashMap<Block, HashSet<Block>> {
-    let mut frontiers: HashMap<Block, HashSet<Block>> = HashMap::new();
+///
+/// **`Vec` indexed by block, not `HashMap` keyed by it.** A map costs a heap allocation for the table
+/// plus one per `HashSet`; this costs one for the outer `Vec` and one per non-empty entry, and needs no
+/// hashing. `M171` measured the pass pipeline at 53% of sqlite's allocations with these shapes at the
+/// centre of it, and the count is what `tests/allocations.rs` guards.
+fn dominance_frontiers(
+    func: &Func,
+    tree: &[Option<Block>],
+    predecessors: &[Vec<Block>],
+) -> Vec<Vec<Block>> {
+    let mut frontiers: Vec<Vec<Block>> = vec![Vec::new(); func.blocks.len()];
     for (index, _) in func.blocks.iter().enumerate() {
         let block = Block(index as u32);
-        let predecessors = predecessors_of(func, block);
-        if predecessors.len() < 2 {
+        let incoming = &predecessors[index];
+        if incoming.len() < 2 {
             continue;
         }
         let stop = tree[block.0 as usize];
-        for predecessor in predecessors {
-            let mut runner = Some(predecessor);
+        for predecessor in incoming {
+            let mut runner = Some(*predecessor);
             while let Some(here) = runner {
                 if Some(here) == stop {
                     break;
                 }
-                frontiers.entry(here).or_default().insert(block);
+                // A frontier is a *set*; a list that admitted duplicates would make the worklist in
+                // `plan_slot` visit the same block twice per predecessor, and the lists are short.
+                let at = &mut frontiers[here.0 as usize];
+                if !at.contains(&block) {
+                    at.push(block);
+                }
                 runner = tree[here.0 as usize];
             }
         }
@@ -297,53 +286,50 @@ fn dominance_frontiers(func: &Func, tree: &[Option<Block>]) -> HashMap<Block, Ha
     frontiers
 }
 
-/// The dominator tree's children, by parent.
-fn children_of(func: &Func, tree: &[Option<Block>]) -> HashMap<Block, Vec<Block>> {
-    let mut children: HashMap<Block, Vec<Block>> = HashMap::new();
+/// The dominator tree's children, by parent, indexed the same way and for the same reason.
+fn children_of(func: &Func, tree: &[Option<Block>]) -> Vec<Vec<Block>> {
+    let mut children: Vec<Vec<Block>> = vec![Vec::new(); func.blocks.len()];
     for (index, parent) in tree.iter().enumerate() {
         if let Some(parent) = parent {
-            children
-                .entry(*parent)
-                .or_default()
-                .push(Block(index as u32));
+            children[parent.0 as usize].push(Block(index as u32));
         }
     }
-    let _ = func;
     children
 }
 
-/// The blocks that jump to `block`.
-fn predecessors_of(func: &Func, block: Block) -> Vec<Block> {
-    let mut found = Vec::new();
-    for (index, other) in func.blocks.iter().enumerate() {
-        let into = match &other.term {
-            Some(Term::Jump { target, .. }) => *target == block,
-            Some(Term::Branch {
-                then, otherwise, ..
-            }) => then.0 == block || otherwise.0 == block,
-            _ => false,
-        };
-        if into {
-            found.push(Block(index as u32));
-        }
-    }
-    found
-}
-
-/// Where each block's terminator goes.
-fn successors_of(func: &Func) -> HashMap<Block, Vec<Block>> {
-    let mut successors = HashMap::new();
-    for (index, block) in func.blocks.iter().enumerate() {
-        let out = match &block.term {
+/// Where each block's terminator goes, indexed by block.
+fn successors_of(func: &Func) -> Vec<Vec<Block>> {
+    func.blocks
+        .iter()
+        .map(|block| match &block.term {
             Some(Term::Jump { target, .. }) => vec![*target],
             Some(Term::Branch {
                 then, otherwise, ..
             }) => vec![then.0, otherwise.0],
             _ => Vec::new(),
-        };
-        successors.insert(Block(index as u32), out);
+        })
+        .collect()
+}
+
+/// The blocks that jump to each block, built in **one pass over the function**: the frontier needs
+/// every block's predecessors, and asking per block was a scan of every block for every block - the
+/// same quadratic `M158` found in the function count, one level down, with a `Vec` allocated per ask.
+fn predecessors_of(func: &Func) -> Vec<Vec<Block>> {
+    let mut into: Vec<Vec<Block>> = vec![Vec::new(); func.blocks.len()];
+    for (index, block) in func.blocks.iter().enumerate() {
+        let here = Block(index as u32);
+        match &block.term {
+            Some(Term::Jump { target, .. }) => into[target.0 as usize].push(here),
+            Some(Term::Branch {
+                then, otherwise, ..
+            }) => {
+                into[then.0 .0 as usize].push(here);
+                into[otherwise.0 .0 as usize].push(here);
+            }
+            _ => {}
+        }
     }
-    successors
+    into
 }
 
 /// How many loads and stores a function has: what a caller measures a pass by.

@@ -786,6 +786,52 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M172 - 2026-11-28 - the hypothesis the counter refuted
+
+`M171` said the pass pipeline's nine million allocations were "the map *plus a heap allocation per block*", and named the fix:
+`Vec` indexed by block id instead of `HashMap` keyed by it. The change is made, the tests are green, and **the measurement
+says the hypothesis was wrong**:
+
+```
+  a thirty-block function      allocations
+  before (HashMap per block)      11 608
+  after (Vec indexed by block)    11 595
+```
+
+Thirteen allocations. 0.1%. The per-block collections - `dominance_frontiers`, `children_of`, `successors_of` - were never
+where the pass pipeline's allocations live, and a fix aimed at them could not have moved the count even if it had been
+written perfectly. That is worth more than the change itself: the ranking `M171` measured (passes 53%, back end 29%, front
+end 18%) stands, and the *cause inside* the passes is not the shape I guessed at from reading.
+
+**What the change is still worth**, and why it stays:
+
+- `predecessors_of` was a scan of every block **for every block**, with a `Vec` allocated per ask. It is one pass now, so
+  the frontier's cost is linear in blocks rather than quadratic, which is a *time* fix that no counter would show;
+- three maps became three `Vec`s, so a block's entry is an index rather than a hash, and the code that reads them is shorter
+  (`frontiers[block.0 as usize]` instead of `frontiers.get(&block).into_iter().flatten()`);
+- and a **dead function** came out of it: `meet` had no callers at all, and nothing said so because `cir/mod.rs` carries a
+  module-level `#![allow(dead_code)]` — justified for the types its comment names, and hiding dead *functions* across the
+  whole module tree. That allow is now a known cost rather than an invisible one.
+
+**Two measurements were wrong before the third was right**, both because of the instrument rather than the code:
+
+1. The first before/after was two runs minutes apart, and every unchanged stage moved 16-29% between them - the deltas were
+   the machine, not the change.
+2. The interleaved A/B - both binaries, alternating - gave `before 6 604 / after 6 940 ms` on the best round, the *opposite*
+   of the isolated runs. The effect is under this machine's noise floor, so no time claim is made for this change at all.
+3. The counter, which is deterministic, needed its own fix: `cargo test` runs test functions **in parallel**, so two tests
+   sharing a process-wide counter measured each other - the file reported 1 666 allocations for a program that costs 559.
+   It is one test with three sequential measurements now, and the block-rich case it gained (11 595) is the case that shows
+   the maps' cost is small.
+
+**Where the allocations are is now a narrower question than it was**: 11 595 for a thirty-block function, against 559 for a
+three-line one, is ~44 per added statement - per *instruction*, not per block. Attributing that needs a counter read per
+instruction, which is a different instrument from anything built so far, and the `PLAN.md` entry says so instead of naming
+a fix.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys, 1 allocation ratchet with 3 measurements; fmt and clippy clean.
+
 ### M171 - 2026-11-28 - the passes allocate more than everything else together
 
 `M170` left one instrument and named it: attribute the 18 million allocations by stage. Scratch again - a counter in the

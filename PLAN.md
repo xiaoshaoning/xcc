@@ -1429,11 +1429,16 @@ functions, ~154 ns at 32 000. It is the Windows heap, not a loop of ours, and th
 rank the stages differently: by time the back end is largest, by allocations the passes are. Both are true; only the second
 has one place to fix.
 
-**The shape, and it is in one file**: `mem2reg` builds its per-function collections through `HashMap<Block,
-HashSet<Block>>` and `HashMap<Block, Vec<Block>>` - a map **plus a heap allocation per block**. (Checked, not assumed:
-`prune`, `fold`, `dce` and `truth` have no `HashSet` and no `HashMap<Block, …>` at all - the first version of this entry said
-they did.) A `Vec` indexed by block id holds the same information with one allocation instead of one per entry and no
-hashing; that is the change, and `crates/xcc/tests/allocations.rs` is the oracle that says whether it happened.
+**The shape, tried and refuted.** `mem2reg` built its per-block collections as `HashMap<Block, HashSet<Block>>` and
+`HashMap<Block, Vec<Block>>`; `M172` replaced them with `Vec`s indexed by block id - and the count moved from **11 608 to
+11 595** for a thirty-block function. Thirteen allocations, 0.1%: the per-block maps were never where the pass pipeline's
+nine million live. The change stays because it also removed an O(blocks²) predecessor scan (a *time* fix) and because
+`frontiers[block.0 as usize]` reads better than a `get().into_iter().flatten()`, not because it saved allocations.
+
+**Where they are is now a narrower question**: a thirty-block function costs 11 595 allocations against 559 for a three-line
+one - about **44 per added statement**, so the count is per *instruction* rather than per block. Attributing that needs a
+counter read per instruction - a different instrument from any built so far - and there is no point naming a fix before that
+number exists.
 
 **Why this is where the thread stops.** The payoff is a translation unit an order of magnitude larger than any fixture:
 sqlite has 2 000 functions and lowers in 213 ms, which is 5% of its 4.4 s. The next step is a profiler, not a guess -
