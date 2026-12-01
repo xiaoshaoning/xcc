@@ -5,14 +5,21 @@
 //! The format is stable enough to be pinned by tests, and it is the only thing here that needs
 //! the name table.
 
+// **The whole-module dump is a test's instrument now** - `--explain` is the way a person reads what the front end wrote,
+// and `instruction` is the one function here production calls. So its imports are a test's too, and the module's names
+// for the pieces only a dump mentions are gated with them rather than left unused in a release build.
+#[cfg(test)]
 use std::fmt::Write;
 
 use crate::intern::Interner;
 use crate::types::TypeId;
 
-use super::{Block, Func, Inst, Module, Term, Value};
+#[cfg(test)]
+use super::{Block, Module, Term};
+use super::{Func, Inst, Value};
 
 /// Write a whole module: its globals, then its functions.
+#[cfg(test)]
 pub fn dump(module: &Module, names: &Interner) -> String {
     let mut out = String::new();
     for global in &module.globals {
@@ -28,6 +35,7 @@ pub fn dump(module: &Module, names: &Interner) -> String {
 }
 
 /// Write one function.
+#[cfg(test)]
 pub fn dump_func(out: &mut String, types: &crate::types::Types, names: &Interner, func: &Func) {
     let params: Vec<String> = func
         .params()
@@ -235,6 +243,7 @@ pub(crate) fn instruction(
     }
 }
 
+#[cfg(test)]
 fn terminator(term: &Term) -> String {
     let v = |value: Value| format!("v{}", value.0);
     let args = |args: &[Value]| -> String {

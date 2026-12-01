@@ -786,6 +786,39 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M174 - 2026-11-28 - the allow that hid eight things, most of them test support
+
+Two jobs done together, because the first one asked for the second.
+
+**The README gained a `speed` row** - the measurements existed only in `AUDIT.md` and `PLAN.md`, the two places a reader
+does not look first, which is `M131`'s defect exactly. It says what was measured (sqlite3.c 4.4 s against clang's 2.2; the
+front end within 20%, the codegen side 2.5x), that **timings are never a gate** while an allocation count is, and how to
+reproduce it (`--time-report`, `tests/allocations.rs`). Writing it also caught a stale number in the row beside it:
+`optimising` said "four passes over `cir`" while `--time-report` names **six** - `unused` and `prune` were never mentioned.
+
+**Then the dead-code probe**: `cir/mod.rs` carried a module-level `#![allow(dead_code)]` whose comment said "the dump reads
+some of these, the back end the rest". Removing it produced **eight** warnings, and the interesting finding is what they
+were:
+
+- **genuinely dead, now deleted**: `Changes::is_empty`, `Func::dominates` (the verifier asks `dominates_with`, which takes
+  the tree it already computed), `Builder::current`, `Builder::ty`, `Module::func` - and `Shape::tree`, a field my own
+  `M172` refactor had orphaned;
+- **used only by tests, now `#[cfg(test)]`**: `dump`, `dump_func`, `terminator` (with the imports only they need), and
+  `Builder::new` / `Builder::func` / `Builder::switch_to`. A release build no longer carries a whole-module CIR dump whose
+  only readers are three tests in `cir/mod.rs` - and `--explain`, which is what a person actually uses, never used it.
+
+**The probe's first attempt was wrong twice, and the compiler corrected both.** I gated `Builder`'s *struct* on
+`#[cfg(test)]` and the build broke: `parse/emit.rs` uses `Builder` in production - only three of its *methods* are a test's.
+And `cargo check` without `--all-targets` reports items that the test configuration does use, so the first list was partly
+an artefact of which configuration the compiler was looking at. The eight-item list came from `--all-targets`, and each
+decision was checked by building the thing it claims about.
+
+The module now has no `allow(dead_code)` at all, and `cargo check --all-targets` is silent - which is the state where the
+next dead function announces itself instead of being absorbed.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys, 1 allocation ratchet; fmt and clippy clean.
+
 ### M173 - 2026-11-28 - the gate that promised a cost it could not see
 
 Review of the `mem2reg` refactor and the ratchet work, both local-only until now.

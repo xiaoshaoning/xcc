@@ -13,8 +13,6 @@
 //! - Nothing here names a register, a calling convention or a Cranelift type. Those live in
 //!   `back/` (ADR-002, "What `cir` may not contain").
 
-#![allow(dead_code)] // the dump reads some of these, the back end the rest
-
 use crate::diag::Span;
 use crate::intern::Symbol;
 pub mod dump;
@@ -723,7 +721,9 @@ pub struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    /// A builder that appends to `func`, starting in its entry block.
+    /// A builder that appends to `func`, starting in its entry block. A test's constructor: the
+    /// parser enters through `at`, one block at a time.
+    #[cfg(test)]
     pub fn new(func: &'a mut Func) -> Self {
         let current = func.entry;
         Self { func, current }
@@ -743,17 +743,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The block being filled.
-    pub fn current(&self) -> Block {
-        self.current
-    }
-
-    /// A value's type.
-    pub fn ty(&self, value: Value) -> TypeId {
-        self.func.value(value).ty
-    }
-
-    /// The function being built.
+    /// The function being built - a read only a test asks for.
+    #[cfg(test)]
     pub fn func(&mut self) -> &mut Func {
         self.func
     }
@@ -784,6 +775,7 @@ impl<'a> Builder<'a> {
     /// # Panics
     ///
     /// If `block` already ends: a block is filled once (ADR-002 invariant 1).
+    #[cfg(test)]
     pub fn switch_to(&mut self, block: Block) {
         assert!(
             self.func.blocks[block.0 as usize].term.is_none(),
@@ -1166,18 +1158,14 @@ pub struct Module {
 }
 
 impl Module {
-    /// An empty module over `types`.
+    /// An empty module over `types`. Only a test makes one: every other module comes from the parser.
+    #[cfg(test)]
     pub fn new(types: Types) -> Self {
         Self {
             types,
             funcs: Vec::new(),
             globals: Vec::new(),
         }
-    }
-
-    /// The function called `name`, if this module defines one.
-    pub fn func(&self, name: Symbol) -> Option<&Func> {
-        self.funcs.iter().find(|func| func.name == name)
     }
 }
 
@@ -1647,14 +1635,6 @@ impl Func {
         // block" and the entry is the end of the chain.
         idom[self.entry.0 as usize] = None;
         idom
-    }
-
-    /// Whether every path from the entry to `of` passes through `through`.
-    ///
-    /// The verifier asks this about every use, so it walks the dominator chain - short for real
-    /// code - rather than consulting a matrix.
-    pub(crate) fn dominates(&self, through: Block, of: Block) -> bool {
-        self.dominates_with(&self.dominator_tree(), through, of)
     }
 
     /// The same, with the tree already computed: the verifier asks this for every use of every

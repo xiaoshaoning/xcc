@@ -78,7 +78,6 @@ pub fn run(func: &mut Func, types: &crate::types::Types) -> usize {
         types,
         chains: &chains,
         used: &used,
-        tree: &tree,
         successors: &successors,
         frontiers: &frontiers,
         children: &children,
@@ -128,7 +127,6 @@ struct Shape<'a> {
     types: &'a crate::types::Types,
     chains: &'a HashMap<Value, Value>,
     used: &'a HashSet<Value>,
-    tree: &'a [Option<Block>],
     successors: &'a [Vec<Block>],
     /// The dominance frontier of every block, computed **once per function**: it depends on the
     /// block graph and the dominator tree, not on which slot is being planned, and building it per
@@ -145,9 +143,6 @@ fn plan_slot(shape: &Shape<'_>, slot: Value, uses: &SlotUse) -> Option<Plan> {
         types,
         chains,
         used,
-        // `tree` is the shape's, but nothing in a slot's plan reads it directly any more: the two
-        // facts that did - the frontier and the tree's children - arrive computed.
-        tree: _,
         successors,
         frontiers,
         children,

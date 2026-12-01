@@ -124,13 +124,6 @@ impl PassTimes {
     }
 }
 
-impl Changes {
-    /// Whether any pass changed anything at all.
-    pub fn is_empty(&self) -> bool {
-        *self == Changes::default()
-    }
-}
-
 /// The verifier, with the name of whoever should have been the last to touch the function: a pass
 /// that breaks a function is a compiler bug, and "a pass broke it" without the pass is a search.
 fn verified(func: &super::Func, types: &Types, by: &str) -> Result<(), super::Broken> {
