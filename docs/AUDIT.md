@@ -808,12 +808,17 @@ one has now been attributed.
 **Where inside them is now a short list, not a search.** `mem2reg` builds, per function: `used_values` (a `HashSet`),
 `address_chains`, `escaping_slots`, `dominator_tree`, `successors_of`, **`dominance_frontiers` as `HashMap<Block,
 HashSet<Block>>`**, `children_of` as `HashMap<Block, Vec<Block>>`, `slot_uses`, and the rename's four collections. Two of
-those are a map *plus a heap allocation per block*, and a fourth is a map plus a `Vec` per block. sqlite has ~80 000 blocks;
-2 000 functions times a few hundred allocations each is the nine million, and it is spread over the same four shapes in
-`prune`, `fold` and `dce`.
+those are a map *plus a heap allocation per block*, and a fourth is a map plus a `Vec` per block - and sqlite's functions
+have tens of blocks each, which is the shape of the nine million.
 
-**The concrete next change is therefore one shape, in four places**: a per-block collection that is a `Vec` indexed by block
-id rather than a `HashMap` keyed by it - one allocation instead of one per entry, no hashing, and the same information. The
+**Correction, from checking rather than believing.** The first version of this entry said the same shapes were "in `prune`,
+`fold` and `dce` as well". They are not: `grep` finds no `HashSet` and no `HashMap<Block, …>` in any of them - every one of
+those collections is `mem2reg`'s. That makes the finding *better*, not worse: the largest part of the nine million sits in
+**one file**, and it is the same file that was 39% of pass time before `M157`. The original sentence was the guess this arc
+keeps punishing.
+
+**The concrete next change is therefore one shape, in one file**: a per-block collection that is a `Vec` indexed by block id
+rather than a `HashMap` keyed by it - one allocation instead of one per entry, no hashing, and the same information. The
 ratchet in `crates/xcc/tests/allocations.rs` is the oracle: it bounds a small compile's count, so a change that removes the
 map-per-entry shape has to move it, and one that does not is not the change.
 

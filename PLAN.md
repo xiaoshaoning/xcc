@@ -1429,10 +1429,11 @@ functions, ~154 ns at 32 000. It is the Windows heap, not a loop of ours, and th
 rank the stages differently: by time the back end is largest, by allocations the passes are. Both are true; only the second
 has one place to fix.
 
-**The shape, in four places**: `mem2reg`, `prune`, `fold` and `dce` each build per-function collections through
-`HashMap<Block, HashSet<Block>>` or `HashMap<Block, Vec<Block>>` - a map **plus a heap allocation per block**. sqlite has
-about 80 000 blocks. A `Vec` indexed by block id holds the same information with one allocation instead of one per entry and
-no hashing; that is the change, and `crates/xcc/tests/allocations.rs` is the oracle that says whether it happened.
+**The shape, and it is in one file**: `mem2reg` builds its per-function collections through `HashMap<Block,
+HashSet<Block>>` and `HashMap<Block, Vec<Block>>` - a map **plus a heap allocation per block**. (Checked, not assumed:
+`prune`, `fold`, `dce` and `truth` have no `HashSet` and no `HashMap<Block, …>` at all - the first version of this entry said
+they did.) A `Vec` indexed by block id holds the same information with one allocation instead of one per entry and no
+hashing; that is the change, and `crates/xcc/tests/allocations.rs` is the oracle that says whether it happened.
 
 **Why this is where the thread stops.** The payoff is a translation unit an order of magnitude larger than any fixture:
 sqlite has 2 000 functions and lowers in 213 ms, which is 5% of its 4.4 s. The next step is a profiler, not a guess -
