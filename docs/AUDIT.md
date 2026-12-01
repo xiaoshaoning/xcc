@@ -786,6 +786,41 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M179 - 2026-12-01 - the two rules that disagreed about a byte
+
+Review of the shift-immediate change, and it had a wrong-code bug in it - found by asking the question the
+corpus could not.
+
+**The elision and the lowering disagreed about what fits.** A shift's count travels in the instruction's
+`imm8` field, and `carried_constants` *elides* the `Const` of any constant it marks carryable. The
+lowering then writes the count into the instruction - but only when it is under 256, and 256 is a fact
+about the encoding that the elision did not know. So `x >> 300` became:
+
+```
+  Shift { dst: %r8, left: %r8, right: Value(%r9) }   ← %r9 is defined nowhere
+```
+
+The `Const { dst: %r9, value: 300 }` had been elided, and the shift read a register nothing had written.
+It **ran**, printed 0, and was wrong: x86 masks the count, so the garbage in `%r9` produced a plausible
+answer. Nothing in 466 corpus programs shifts by a constant past a byte, so no gate could have seen it.
+
+Both callers ask one predicate now, `encode::shift_count_fits`, and the fix is pinned by a test that
+looks at both sides of the boundary: `x >> 13` must be `Shift … Immediate(13)` with no `Const`, and
+`x >> 300` must have its `Const` and a `Shift … Value(…)` - **four assertions, one meaning**: the two
+decisions are the same decision.
+
+The review's other checks: the shift's immediate form still computes in the destination (no scratch,
+because a shift's allocator contract reserves `rcx` for the count, which a constant does not need);
+`D1 /digit` is used for a count of one and `C1 /digit ib` otherwise; the corpus, the encoder tests and the
+differential gate are unchanged; and the 2% that `M178` measured survives.
+
+**The lesson is the shape, not the shift**: two places answering "does this fit" is the same defect as
+two lists of headers or two searches for a `vcruntime.h` - and the arc has now recorded it four times.
+The fix each time is a function both callers ask.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 41 CLI, 5 hostile, **7 x64** (+1), 1 pp gate, 1
+differential (418 ran), 4 bcc20-sys, 1 allocation ratchet; fmt and clippy clean.
+
 ### M178 - 2026-12-01 - the shift that cost three instructions, and the plan's ordering being wrong
 
 `clang -O0` beats level 2 by 28% on two of the benchmark's three shapes, so the first job is to catch

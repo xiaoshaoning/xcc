@@ -2334,6 +2334,17 @@ impl Encoder<'_> {
 /// The lowering asks this same question when it decides whether a constant may travel inside the
 /// instruction instead of being materialised. One answer, so the two cannot disagree about which
 /// operations the encoder can be asked for.
+/// Whether a shift count fits the `imm8` field of `C1 /digit ib`.
+///
+/// **One rule, two callers**: the lowering decides with it whether to write the count into the
+/// instruction, and `carried_constants` decides with it whether the count's `Const` may be *elided* at
+/// all. They disagreed once - the elision said "carryable" for any constant, the lowering refused a
+/// count past a byte - and the result was a shift reading a register nothing had defined. The corpus
+/// never shifted by 300; the review did.
+pub(crate) fn shift_count_fits(count: u64) -> bool {
+    count < 256
+}
+
 pub(crate) fn immediate_extension(op: BinOp) -> Option<u8> {
     match op {
         BinOp::Add => Some(0),

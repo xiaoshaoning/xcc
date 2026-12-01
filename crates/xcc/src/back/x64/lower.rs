@@ -356,11 +356,14 @@ impl FunctionLowering<'_> {
                     // **A shift is a `Binary` in `cir` and has an `imm8` field of its own in the
                     // encoder** (`C1 /digit ib`), so its count may travel too - a different encoding
                     // from the `81` group above, and the same question.
+                    // **Only a count that fits the field**, because a constant marked carryable has its
+                    // `Const` elided: marking a count of 300 made the shift read a register nothing
+                    // defined. The same predicate the lowering asks, so the two cannot disagree.
                     Inst::Binary {
                         op: BinOp::Shl | BinOp::Shr,
                         right,
                         ..
-                    } => {
+                    } if count_fits(func, *right) => {
                         carryable.insert(*right);
                     }
                     _ => {}
@@ -729,7 +732,9 @@ impl FunctionLowering<'_> {
                         // or more keeps the register form - and x86 masks the count anyway, so the two
                         // forms agree for every constant C lets a program write.
                         right: match self.immediates.get(right) {
-                            Some(bits) if *bits < 256 => Operand::Immediate(*bits),
+                            Some(bits) if super::encode::shift_count_fits(*bits) => {
+                                Operand::Immediate(*bits)
+                            }
                             _ => Operand::Value(self.reg_for(*right)),
                         },
                         right_signed: signed,
@@ -1230,6 +1235,30 @@ fn canonical(bits: u64, size: u8, signed: bool) -> u64 {
     }
     // Sign-extend from the type's top bit.
     (((bits & mask(size)) << shift) as i64 >> shift) as u64
+}
+
+/// Whether a constant read as a shift count fits the encoder's `imm8` field.
+///
+/// A free function rather than a method because two passes ask it: the one that decides which
+/// constants may be *elided*, and the one that lowers the shift. They disagreed once - the elision
+/// said "carryable" for any constant, the lowering refused a count past a byte - and the result was a
+/// shift reading a register nothing had defined.
+fn count_fits(func: &Func, value: Value) -> bool {
+    defining_constant(func, value).is_some_and(super::encode::shift_count_fits)
+}
+
+/// The constant a `Const` instruction gives `value`, if one defines it.
+fn defining_constant(func: &Func, value: Value) -> Option<u64> {
+    for block in &func.blocks {
+        for inst in &block.insts {
+            if let Inst::Const { result, bits, .. } = inst {
+                if *result == value {
+                    return Some(*bits);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The low `size` bytes of a value.

@@ -833,6 +833,40 @@ fn a_function_address_that_never_escapes_is_still_a_direct_call() {
     );
 }
 
+/// **A constant that does not fit an immediate must still be defined.** A shift's count travels in the
+/// instruction's `imm8` field, and the constant's `Const` is *elided* when it does - so the elision and
+/// the lowering have to agree about what fits. They did not: the elision said "carryable" for any
+/// constant, the lowering refused a count past a byte, and `x >> 300` compiled to a shift reading a
+/// register nothing had written. It ran, printed 0, and was wrong in a way only the review's question
+/// found. Both callers ask `encode::shift_count_fits` now, and this pins both sides of the boundary.
+#[test]
+fn a_shift_count_that_does_not_fit_an_immediate_is_materialised() {
+    let explain = |source: &str| {
+        let mut compiler = Compile::new(Options {
+            opt_level: 2,
+            ..Options::default()
+        });
+        compiler.explain("t.c", source).expect("it compiles")
+    };
+    // 13 fits: the count is an immediate and no `Const` is emitted for it.
+    let small = explain("int f(unsigned int x) { return (int)(x >> 13); }");
+    assert!(
+        small.contains("Shift") && small.contains("Immediate(13)"),
+        "{small}"
+    );
+    // 300 does not: the constant keeps its definition, and the shift reads the register.
+    let large = explain("int f(unsigned int x) { return (int)(x >> 300); }");
+    assert!(
+        large.contains("Const { dst:"),
+        "the constant was elided: {large}"
+    );
+    assert!(large.contains("value: 300"), "{large}");
+    assert!(
+        large.contains("Shift") && !large.contains("Immediate(300)"),
+        "{large}"
+    );
+}
+
 /// Every program this compiler refuses is one `clang -std=c99` refuses too.
 ///
 /// The corpus gate reports a **count** of refusals, and a count of refusals hides the only thing worth
