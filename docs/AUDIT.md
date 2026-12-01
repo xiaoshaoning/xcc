@@ -786,6 +786,45 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M170 - 2026-11-28 - the CI run by hand, and the stage clang says the gap is in
+
+Four commits were sitting unpushed with CI unreadable from this machine, so the workflow's own steps were run locally:
+`cargo fmt --check` clean, the front-end-names-no-back-end grep quiet, `clippy -D warnings` at zero, and **`cargo test
+--workspace` with 22 targets ok and none failed** - the differential corpus and the x64 corpus included, since they are what
+CI's runner does not see the same way.
+
+**Then `--time-report` against `clang -ftime-report` on sqlite3.c**, which is the first time the two compilers' stages have
+been put side by side:
+
+```
+  xcc stage          ms    clang phase                 ms
+  preprocess       1246    front end (pp + parse)    1222
+  parse             236
+  passes           1290    LLVM IR generation         284
+  back end         1959    machine codegen + asm     1035
+  total            4733    total                     2468
+
+  front end   ours 1482  vs clang 1222   (1.2x)
+  codegen     ours 3249  vs clang 1319   (2.5x)
+```
+
+**The gap is code generation, and that is not where a C compiler usually loses**: our front end is within 20% of clang's
+while our back end and optimizer together cost 2.5 times clang's - and clang's number *includes* its optimizing codegen,
+while ours does no optimization at all. Naive code generation should be far cheaper than optimizing code generation; ours is
+two and a half times dearer. The pass breakdown from `M165` says the same thing at a smaller scale: `mem2reg` alone is 503 ms
+of the 1 290 the passes take, against an LLVM IR pipeline of 284.
+
+**And `M168` says what to do about it**: 91% of this compiler's allocations are in the front end and back end, about 68 per
+line of C. A back end that allocates that much per line is paying for its own bookkeeping at every instruction - which is the
+shape a naive backend should *not* have, because it has no analysis to justify it.
+
+**The next instrument is already named by the ratchet**: attribute the 18 million allocations by stage - the same trick that
+worked twice, a counter snapshotted at the boundaries `Timings` already marks - and then attack the top entry. That is a
+measurement before it is a refactor, and the ratchet is there to say whether it worked.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys, 1 allocation ratchet; fmt and clippy clean; 22 workspace targets ok.
+
 ### M169 - 2026-11-28 - the count that contains the other count
 
 Review of the allocation ratchet, which is local-only and unreviewed until now.
