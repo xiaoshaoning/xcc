@@ -1330,6 +1330,51 @@ docs/                      ADR, this plan
   is still "use clang".
 
 
+## Linking at level 0 and 1: measured, not yet built, 2026-12-01
+
+**The goal.** `xcc t.c --opt-level 0` should write a `.exe`. Today it refuses: "linking needs
+`--opt-level=2`: the Cranelift back end keeps its sections to itself". Level 1 is Cranelift with its
+optimiser on, and on the benchmark in this file it produces code **19% faster than this compiler's own
+back end** (277 ms against 343 on the three-shape benchmark, `clang -O2` at 197). Making Cranelift
+linkable is therefore the cheapest quality the project has left.
+
+**What a Cranelift object actually contains** - measured with `objdump` on `xcc -c --opt-level 0`, which
+is the fact that decides the size of the job:
+
+```
+  sections:      .text, .data            (no .pdata, no .xdata, no .debug$S)
+  relocations:   .text: REL32 to g/.str0/gp/f, and ADDR64 to printf (address taken into a register)
+                 .data: ADDR64 to g
+```
+
+So the object is the information the linker wants, in the format the linker also writes: two
+relocation kinds, no unwind tables, no line table. The work is a *reader*, not an interpreter.
+
+**The four pieces, in order:**
+
+1. `encode::Relocation` needs a kind - `REL32` or `ABS64` - because Cranelift puts an **absolute
+   address inside `.text`** (a function's address as a register immediate), which this compiler's own
+   encoder never does. `pe.rs` must patch it and add a page entry to `.reloc`, the same way it already
+   does for an `ADDR64` in `.data`;
+2. `back/x64/coff_read.rs`: parse the object with `object` 0.36 (the crate `cranelift-object` already
+   links, so no new dependency), producing `coff::Image` - `.text` as-is, `.data`/`.rdata`/`.bss`
+   concatenated at their alignments, functions and objects from the symbol table, relocations grouped
+   by the function whose bytes contain them, and the data addend read out of the field;
+3. `back::image` for `opt_level < 2`: lower through Cranelift, then read the bytes back;
+4. remove the refusal in `Compile::link`, and refuse `--map` below 2 with a message instead of printing
+   an empty map (a flag may not accept and do nothing).
+
+**The known gaps the reader will have to live with**, both from the measurement above: a level-0
+program has **no `.pdata`**, so Windows cannot unwind through it (code that does not throw is
+unaffected; a `catch` or a debugger's stack walk is not), and it has **no line table**, so `--map` has
+nothing to say. `_Thread_local` at level 0 is the open question: Cranelift reaches TLS through
+`_tls_index`, which this linker does not define - the runtime's per-thread block is this compiler's own
+mechanism, so a TLS object at level 0 may need refusing by name rather than mis-linking.
+
+**Acceptance**: `xcc --opt-level 0 hello.c` writes an exe that prints and exits correctly; the
+differential corpus runs at level 0 through the linker as well as through `--run`; and `--map` at
+level 0 says why it cannot.
+
 ## Compile time: the first measurement, 2026-11-28
 
 **Where it stands.** `sqlite3.c` (9.6 MB, one unit) takes **9 531 ms** through `-c --opt-level 2` against `clang -c`'s
