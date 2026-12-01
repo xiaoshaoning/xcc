@@ -786,6 +786,44 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M171 - 2026-11-28 - the passes allocate more than everything else together
+
+`M170` left one instrument and named it: attribute the 18 million allocations by stage. Scratch again - a counter in the
+library, the allocator in the CLI, `eprintln!` at the four boundaries `Timings` already marks - reverted after.
+
+```
+  sqlite3.c             allocations    share
+  preprocess              1 706 608     9.4%
+  parse                   1 585 955     8.7%
+  passes                  9 697 713    53.2%
+  back end                5 222 778    28.7%
+  total                  18 213 054
+```
+
+**The passes allocate more than everything else put together** - 53% - and they are 27% of the *time*. That inverts the guess
+`M170` made from the timing table ("the back end allocates 68 times per line"): the back end is 29%, and the pass pipeline is
+more than half. The two numbers disagree because they measure different things - time and allocations - and only the second
+one has now been attributed.
+
+**Where inside them is now a short list, not a search.** `mem2reg` builds, per function: `used_values` (a `HashSet`),
+`address_chains`, `escaping_slots`, `dominator_tree`, `successors_of`, **`dominance_frontiers` as `HashMap<Block,
+HashSet<Block>>`**, `children_of` as `HashMap<Block, Vec<Block>>`, `slot_uses`, and the rename's four collections. Two of
+those are a map *plus a heap allocation per block*, and a fourth is a map plus a `Vec` per block. sqlite has ~80 000 blocks;
+2 000 functions times a few hundred allocations each is the nine million, and it is spread over the same four shapes in
+`prune`, `fold` and `dce`.
+
+**The concrete next change is therefore one shape, in four places**: a per-block collection that is a `Vec` indexed by block
+id rather than a `HashMap` keyed by it - one allocation instead of one per entry, no hashing, and the same information. The
+ratchet in `crates/xcc/tests/allocations.rs` is the oracle: it bounds a small compile's count, so a change that removes the
+map-per-entry shape has to move it, and one that does not is not the change.
+
+The sum is 5 580 allocations below the whole-compile count `M168` measured (18 218 634) - the object write and the CLI's own
+paths, which happen outside the four boundaries, and a reminder that a stage total and a process total are different
+numbers.
+
+223 unit, 58 parser, 64 exe, 19 real, 6 invalid, 1 crt, 39 CLI, 5 hostile, 6 x64, 1 pp gate, 1 differential (418 ran), 4
+bcc20-sys, 1 allocation ratchet; fmt and clippy clean.
+
 ### M170 - 2026-11-28 - the CI run by hand, and the stage clang says the gap is in
 
 Four commits were sitting unpushed with CI unreadable from this machine, so the workflow's own steps were run locally:

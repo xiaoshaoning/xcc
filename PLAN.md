@@ -1415,10 +1415,24 @@ system allocator and counts - twenty lines, temporary, reverted after - gives th
 does **not** allocate more as a module grows, and the rising cost is the *allocator*: ~18 ns per allocation at 3 000
 functions, ~154 ns at 32 000. It is the Windows heap, not a loop of ours, and the loop search can stop.
 
-**What that leaves is a different question, and a better one**: 428 allocations for a three-statement function is a lot, and
-it is paid by *every* compile, not just huge ones. Attacking that number needs the scratch counter moved one layer down - a
-snapshot at each stage boundary, so the 428 can be attributed to preprocess, parse, the passes or lowering - and then the
-usual shape of fix: fewer, larger allocations where the count is concentrated.
+**The attribution, by stage (2026-11-28, sqlite3.c):**
+
+```
+  preprocess   1 706 608    9.4%
+  parse        1 585 955    8.7%
+  passes       9 697 713   53.2%
+  back end     5 222 778   28.7%
+  total       18 213 054
+```
+
+**The pass pipeline allocates more than everything else together** - and it is 27% of the *time*, so the two measurements
+rank the stages differently: by time the back end is largest, by allocations the passes are. Both are true; only the second
+has one place to fix.
+
+**The shape, in four places**: `mem2reg`, `prune`, `fold` and `dce` each build per-function collections through
+`HashMap<Block, HashSet<Block>>` or `HashMap<Block, Vec<Block>>` - a map **plus a heap allocation per block**. sqlite has
+about 80 000 blocks. A `Vec` indexed by block id holds the same information with one allocation instead of one per entry and
+no hashing; that is the change, and `crates/xcc/tests/allocations.rs` is the oracle that says whether it happened.
 
 **Why this is where the thread stops.** The payoff is a translation unit an order of magnitude larger than any fixture:
 sqlite has 2 000 functions and lowers in 213 ms, which is 5% of its 4.4 s. The next step is a profiler, not a guess -
