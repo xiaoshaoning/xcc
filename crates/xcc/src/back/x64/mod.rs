@@ -91,13 +91,13 @@ pub(crate) const FLOAT_ARGUMENTS: [Reg; ARGUMENT_COUNT] = [Reg(0), Reg(1), Reg(2
 /// callee-saved registers the allocator *uses* (`Allocation::saved`), so a set that is offered and not
 /// taken is free - which is why the cliff can go and the decision can become "take one when you need
 /// one". `regalloc` sorts the free list caller-saved-first so that is what happens.
-fn left_to_lend(pool: &[Reg], arriving: &[Reg], saved: &[Reg]) -> Vec<Reg> {
+fn spare_registers(pool: &[Reg], arriving: &[Reg], callee_saved: &[Reg]) -> Vec<Reg> {
     let mut registers: Vec<Reg> = pool
         .iter()
         .copied()
         .filter(|register| !arriving.contains(register))
         .collect();
-    for register in saved {
+    for register in callee_saved {
         if !registers.contains(register) {
             registers.push(*register);
         }
@@ -146,12 +146,12 @@ impl MachineFunction {
             (&regalloc::CALLER_SAVED[..], [Reg(1), Reg(2)])
         };
         Registers {
-            integer: left_to_lend(
+            integer: spare_registers(
                 integer_pool,
                 &ARGUMENT_REGISTERS[..arriving],
                 &regalloc::CALLEE_SAVED,
             ),
-            float: left_to_lend(
+            float: spare_registers(
                 &regalloc::FLOAT_REGISTERS,
                 &FLOAT_ARGUMENTS[..arriving],
                 &regalloc::CALLEE_SAVED_FLOATS,
@@ -972,7 +972,7 @@ mod tests {
     /// **A leaf whose pool would otherwise be two registers is still offered the callee-saved ones.**
     ///
     /// A shift fixes `rcx` and `rdx`, so the scratch pair becomes `r10`/`r11` and the allocatable pool
-    /// was cut to `[r8, r9]`; `left_to_lend` handed out the callee-saved set only when that pool came
+    /// was cut to `[r8, r9]`; `spare_registers` handed out the callee-saved set only when that pool came
     /// out *empty*, which it never does. `mix` therefore had two registers for two loop-carried
     /// variables plus every temporary, and the allocator spilled the loop variables to keep the
     /// temporaries - 43 instructions against 36 (`M182`, `M183`). Offering the set costs nothing: the
@@ -985,15 +985,13 @@ mod tests {
             "rbx was not offered to a leaf that shifts: {:?}",
             registers.integer
         );
+        // The callers-saved registers left after the scratch pair, then the callee-saved set: one
+        // argument arrives in `rcx`, which is not in either list, so nothing is filtered out.
+        let mut wanted = vec![Reg(8), Reg(9)];
+        wanted.extend_from_slice(&regalloc::CALLEE_SAVED);
         assert_eq!(
-            registers.integer.len(),
-            2 + regalloc::CALLEE_SAVED.len()
-                - regalloc::CALLEE_SAVED
-                    .iter()
-                    .filter(|register| [Reg(8), Reg(9)].contains(register))
-                    .count(),
-            "the pool is the two caller-saved registers left after the scratch pair, plus the              callee-saved set: {:?}",
-            registers.integer
+            registers.integer, wanted,
+            "the pool is `[r8, r9]` followed by the callee-saved set"
         );
     }
 

@@ -800,7 +800,7 @@ the pool was looked at:
 ```
 CALLER_SAVED = [r8, r9, r10, r11]      CALLEE_SAVED = [rbx, rsi, rdi, r12..r15]
 a leaf that shifts or divides:  pool = CALLER_SAVED[..2] = [r8, r9],  scratch = [r10, r11]
-left_to_lend:                   callee-saved registers only when that pool comes out EMPTY
+spare_registers:                   callee-saved registers only when that pool comes out EMPTY
 ```
 
 `mix` contains `state >> 13`, so `shifts_or_divides` is true, so **it had two allocatable registers** for
@@ -810,7 +810,7 @@ available, and it was made by a rule whose only job was to avoid two `mov`s.
 
 **The cliff is unnecessary, and that is what made it a bug.** `Allocation::saved` records exactly the
 callee-saved registers the allocator *uses*, and the prologue saves exactly those - so a register that is
-offered and not taken costs nothing. `left_to_lend` now always appends the callee-saved set after the
+offered and not taken costs nothing. `spare_registers` now always appends the callee-saved set after the
 caller-saved one, and `regalloc` sorts the free list **caller-saved first** (`free.sort()` had been by
 register number, and the callee-saved registers have the lower numbers - which is *why* the pool had been
 cut, the cost was being paid in the wrong place).
@@ -820,11 +820,16 @@ cut, the cost was being paid in the wrong place).
 | | before | after |
 |---|---|---|
 | `mix`, whole function | 39 | **34** |
-| `mix`, loop body | 26 | **22** |
+| `mix`, loop body (see below) | 29 | **22** |
 | corpus `.text`, 446 programs | 72 220 B | **69 680 B** (-3.5%) |
 | corpus against `clang -O2` | 3.037x | **3.010x** |
 
 Zero spills in `mix`, which now uses `rbx`/`rsi` with their two pushes - the saves it was avoiding.
+
+The loop-body row was **first written as 26 -> 22, and 26 was `M178`'s number from a different count**:
+that milestone measured from the loop's first multiply to its first forward jump, which is a window that
+excludes the induction variable's update. Counted the same way at both ends - from the backward jump's
+target to the jump itself - it is 29 -> 22. Both facts are true and only one of them is a comparison.
 
 **The seam itself is not solved, and `M182`'s B was rejected for a second reason.** The copies-out-of-slots
 change was rebuilt with the fixed pool and it also gave 36 instructions rather than 34 - no better than
