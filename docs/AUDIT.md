@@ -834,11 +834,30 @@ target to the jump itself - it is 29 -> 22. Both facts are true and only one of 
 **The seam itself is not solved, and `M182`'s B was rejected for a second reason.** The copies-out-of-slots
 change was rebuilt with the fixed pool and it also gave 36 instructions rather than 34 - no better than
 the slots, because the slots were never the cost. And with B the **VLA test failed**: `continues(2048)`
-returned 20 000 where 29 997 is right, in *one* function, because the dynamic-stack path uses `%r12`-`%r15`
-as **hardcoded scratch** - pushed in the prologue, deliberately outside the leaf's pool - and B put a
-loop-carried value in one of them. That is the arc's oldest rule showing up again: a register the
-allocator does not know about is a bug, and it is invisible until something else is allocated there. So
-the parallel-copy design needs the VLA path's registers to become visible first; the plan records that.
+returned 20 000 where 29 997 is right, in *one* function. With the slots in place the same program is
+correct, so the copy path is what breaks it.
+
+**Why, exactly, is not established - and the first version of this paragraph said it was.** It blamed
+the dynamic-stack path for using `%r12`-`%r15` as *hardcoded* scratch that the allocator does not know
+about. The `--explain` listing for the failing function contradicts that: `StackMark { dst: %r14 }` and
+`Binary { dst: %r15, op: Mul }` are values the **allocator** placed there, not registers the encoder
+chooses by hand. What the listing *does* show is the wrong value arriving: the back edge copies `i + 1`
+into both of the loop header's parameters (`Canonical { dst: %r13, src: %r12 }` and
+`Canonical { dst: [spill+0], src: %r12 }` where the second pair's source is `total + rem`, a different
+value), so the loop adds the counter to itself and returns 20 000. Instrumenting `store_parameters`
+showed every edge balanced (one argument, one parameter), so the pairs are not truncated and the
+copy loop is not obviously at fault either.
+
+**And the obvious suspect is wrong too**, which is why the cause is written down as unknown. The spill
+area is `spill_base` bytes into the frame, which reads like an `rsp` offset - but `base()` returns `RBP`
+whenever the frame pointer is in use, which is exactly the variable-length-array case, so a stack
+allocation moving `rsp` cannot touch a spill. Checked before it was written, which is the only reason it
+is not in this paragraph as a finding.
+
+So: the value a loop-carried parameter receives is another parameter's source, every edge is balanced,
+and the slots do not have the problem. The next measurement is one small program - a loop with a
+variable-length array and an accumulator - printed through `--opt-level 2 --explain` in both forms and
+diffed, which is a thing to read rather than a thing to reason about.
 
 **Two gates tightened.** The corpus-size ceiling had drifted 15% above the measurement (81 950 against
 69 680) so a thousand bytes of growth would not have moved it; it is now 70 000, just above the new

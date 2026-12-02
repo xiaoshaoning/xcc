@@ -1490,8 +1490,12 @@ differential corpus (stdout and exit status must match `clang` at both Cranelift
       free list caller-saved first, and `Allocation::saved` makes an unused register free), which took
       `mix` from 39 instructions to **34** and the corpus `.text` down 3.5%; **the slots were never the
       cost**. Rebuilding B on top of the fixed pool gave 36 - worse than slots - and it broke the VLA
-      test, because the dynamic-stack path uses `%r12`-`%r15` as hardcoded scratch that the allocator
-      does not know about. So the order is: make those registers visible, then revisit the copies.
+      test (20 000 where 29 997 is right). **The cause is not established**: the first note blamed
+      hardcoded `r12`-`%r15` in the dynamic-stack path and `--explain` contradicts it - `StackMark { dst:
+      %r14 }` is a home the *allocator* chose. The spill area is not a suspect either -
+      `base()` returns `RBP` whenever the frame pointer is in use, which is the VLA case. The next
+      measurement is one small loop with a variable-length array printed through `--opt-level 2
+      --explain` in both forms and diffed; until then the copies stay out.
 
       **The instrument that settled it** is `--explain --opt-level 2`, which prints the allocated form
       of every operation (`[spill+8]` beside the op that spills); the attempt was reverted before that was
