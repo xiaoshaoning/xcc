@@ -78,14 +78,29 @@ pub(crate) const FLOAT_ARGUMENTS: [Reg; ARGUMENT_COUNT] = [Reg(0), Reg(1), Reg(2
 /// A caller-saved pool minus the registers a parameter arrives in. A pool that loses every register
 /// to the arguments falls back to the callee-saved one: two `mov`s are cheaper than the spill that
 /// would otherwise follow, and no argument arrives in a callee-saved register.
+/// The registers a leaf may use: the caller-saved ones first, then the callee-saved ones.
+///
+/// It used to hand out the callee-saved set only when the caller-saved pool came out **empty**, which
+/// is a cliff with a real cost: `mix` - a leaf whose `state >> 13` makes `shifts_or_divides` true, so
+/// the pool is `[r8, r9]` and the scratch pair takes `r10`/`r11` - had **two registers** for two
+/// loop-carried variables and every temporary in the body. The parameters were spilled to keep the
+/// temporaries (`M182`), which is the worst possible trade: a temporary is live for three
+/// instructions, a loop variable across the whole loop.
+///
+/// Handing out both sets costs nothing that was not already paid: the prologue saves exactly the
+/// callee-saved registers the allocator *uses* (`Allocation::saved`), so a set that is offered and not
+/// taken is free - which is why the cliff can go and the decision can become "take one when you need
+/// one". `regalloc` sorts the free list caller-saved-first so that is what happens.
 fn left_to_lend(pool: &[Reg], arriving: &[Reg], saved: &[Reg]) -> Vec<Reg> {
     let mut registers: Vec<Reg> = pool
         .iter()
         .copied()
         .filter(|register| !arriving.contains(register))
         .collect();
-    if registers.is_empty() {
-        registers.extend_from_slice(saved);
+    for register in saved {
+        if !registers.contains(register) {
+            registers.push(*register);
+        }
     }
     registers
 }
@@ -910,6 +925,98 @@ mod tests {
             encoded.code.windows(2).any(|pair| pair == [0x0F, 0xAF]),
             "the register form was not emitted: {:02x?}",
             encoded.code
+        );
+    }
+
+    /// The smallest function that made the register pool true: a leaf with a shift.
+    fn a_leaf_with_a_shift() -> MachineFunction {
+        // `v0 = v0 + 1; v0 >>= 1`, on a parameter: a shift is what makes `shifts_or_divides` true.
+        let block = MachineBlock {
+            ops: vec![
+                Op::Binary {
+                    dst: VReg(1),
+                    op: BinOp::Add,
+                    left: VReg(0),
+                    right: Operand::Immediate(1),
+                    size: 8,
+                    signed: false,
+                },
+                Op::Shift {
+                    dst: VReg(2),
+                    left: VReg(1),
+                    right: Operand::Immediate(1),
+                    right_signed: false,
+                    left_shift: false,
+                    size: 8,
+                    signed: false,
+                },
+            ],
+            spans: vec![Span::default(); 2],
+            term: BlockTerm::Return(Some(VReg(2))),
+        };
+        MachineFunction {
+            name: "f".to_owned(),
+            external: true,
+            frame_bytes: 0,
+            outgoing_slots: 0,
+            classes: vec![Class::Integer; 3],
+            returned: vec![VReg(2)],
+            param_count: 1,
+            makes_call: false,
+            variadic: false,
+            dynamic_stack: false,
+            blocks: vec![block],
+        }
+    }
+
+    /// **A leaf whose pool would otherwise be two registers is still offered the callee-saved ones.**
+    ///
+    /// A shift fixes `rcx` and `rdx`, so the scratch pair becomes `r10`/`r11` and the allocatable pool
+    /// was cut to `[r8, r9]`; `left_to_lend` handed out the callee-saved set only when that pool came
+    /// out *empty*, which it never does. `mix` therefore had two registers for two loop-carried
+    /// variables plus every temporary, and the allocator spilled the loop variables to keep the
+    /// temporaries - 43 instructions against 36 (`M182`, `M183`). Offering the set costs nothing: the
+    /// prologue saves exactly the callee-saved registers the allocation *uses*.
+    #[test]
+    fn a_leaf_with_a_shift_is_offered_the_callee_saved_registers() {
+        let registers = a_leaf_with_a_shift().registers();
+        assert!(
+            registers.integer.contains(&Reg(3)),
+            "rbx was not offered to a leaf that shifts: {:?}",
+            registers.integer
+        );
+        assert_eq!(
+            registers.integer.len(),
+            2 + regalloc::CALLEE_SAVED.len()
+                - regalloc::CALLEE_SAVED
+                    .iter()
+                    .filter(|register| [Reg(8), Reg(9)].contains(register))
+                    .count(),
+            "the pool is the two caller-saved registers left after the scratch pair, plus the              callee-saved set: {:?}",
+            registers.integer
+        );
+    }
+
+    /// **The order is a cost, not a preference**: `regalloc` takes the first free register, so the
+    /// caller-saved ones have to come first or a function pays two `mov`s per register it never
+    /// needed to use. The callee-saved registers are there for pressure, not for ordinary use.
+    #[test]
+    fn a_caller_saved_register_is_offered_before_a_callee_saved_one() {
+        let registers = a_leaf_with_a_shift().registers();
+        let first_callee = registers
+            .integer
+            .iter()
+            .position(|register| regalloc::CALLEE_SAVED.contains(register))
+            .expect("a callee-saved register is offered");
+        let last_caller = registers
+            .integer
+            .iter()
+            .rposition(|register| regalloc::CALLER_SAVED.contains(register))
+            .expect("a caller-saved register is offered");
+        assert!(
+            last_caller < first_callee,
+            "a callee-saved register is offered before a caller-saved one: {:?}",
+            registers.integer
         );
     }
 

@@ -786,6 +786,61 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M183 - 2026-12-01 - the cliff in the register pool, which was not the seam at all
+
+`M182` ended with a question it could not answer from the armchair: **why did the hint not apply** when
+the edge copies replaced the parameter slots, and why did `mix` get *worse* (39 instructions to 43)? The
+answer took one `--explain --opt-level 2` listing, and it was not the hint.
+
+**What the listing said.** Both parameters were `[spill+8]` and `[spill+0]` - the copies wrote into
+memory and the loop read it back - while `%r8` and `%r9` held three-instruction temporaries. `hint_source`
+does cover `Op::Canonical { src }` and the allocator does ask it, so the hint was never the suspect once
+the pool was looked at:
+
+```
+CALLER_SAVED = [r8, r9, r10, r11]      CALLEE_SAVED = [rbx, rsi, rdi, r12..r15]
+a leaf that shifts or divides:  pool = CALLER_SAVED[..2] = [r8, r9],  scratch = [r10, r11]
+left_to_lend:                   callee-saved registers only when that pool comes out EMPTY
+```
+
+`mix` contains `state >> 13`, so `shifts_or_divides` is true, so **it had two allocatable registers** for
+two loop-carried variables *and* every temporary in the body - and the allocator spilled the variables
+that live longest to keep the temporaries that live three instructions. That is the worst trade
+available, and it was made by a rule whose only job was to avoid two `mov`s.
+
+**The cliff is unnecessary, and that is what made it a bug.** `Allocation::saved` records exactly the
+callee-saved registers the allocator *uses*, and the prologue saves exactly those - so a register that is
+offered and not taken costs nothing. `left_to_lend` now always appends the callee-saved set after the
+caller-saved one, and `regalloc` sorts the free list **caller-saved first** (`free.sort()` had been by
+register number, and the callee-saved registers have the lower numbers - which is *why* the pool had been
+cut, the cost was being paid in the wrong place).
+
+**Measured**, on the same three-shape microbench, function instruction counts, which are deterministic:
+
+| | before | after |
+|---|---|---|
+| `mix`, whole function | 39 | **34** |
+| `mix`, loop body | 26 | **22** |
+| corpus `.text`, 446 programs | 72 220 B | **69 680 B** (-3.5%) |
+| corpus against `clang -O2` | 3.037x | **3.010x** |
+
+Zero spills in `mix`, which now uses `rbx`/`rsi` with their two pushes - the saves it was avoiding.
+
+**The seam itself is not solved, and `M182`'s B was rejected for a second reason.** The copies-out-of-slots
+change was rebuilt with the fixed pool and it also gave 36 instructions rather than 34 - no better than
+the slots, because the slots were never the cost. And with B the **VLA test failed**: `continues(2048)`
+returned 20 000 where 29 997 is right, in *one* function, because the dynamic-stack path uses `%r12`-`%r15`
+as **hardcoded scratch** - pushed in the prologue, deliberately outside the leaf's pool - and B put a
+loop-carried value in one of them. That is the arc's oldest rule showing up again: a register the
+allocator does not know about is a bug, and it is invisible until something else is allocated there. So
+the parallel-copy design needs the VLA path's registers to become visible first; the plan records that.
+
+**Two gates tightened.** The corpus-size ceiling had drifted 15% above the measurement (81 950 against
+69 680) so a thousand bytes of growth would not have moved it; it is now 70 000, just above the new
+number. Two tests pin the pool decision at the seam, both mutation-checked (removing the appended set
+fails them with `rbx was not offered to a leaf that shifts: [Reg(8), Reg(9)]`): a leaf with a shift is
+offered the callee-saved registers, and it is offered them *after* the caller-saved ones.
+
 ### M182 - 2026-12-01 - the design question answered by building it, and the explanation that was still a guess
 
 The O1 checklist made the allocator seam the first item, with two designs on the table: **A**, block

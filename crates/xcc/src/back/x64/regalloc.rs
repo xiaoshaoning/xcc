@@ -196,8 +196,12 @@ pub(crate) fn allocate(func: &MachineFunction) -> Allocation {
                 index += 1;
             }
         }
-        free_integer.sort();
-        free_float.sort();
+        // Caller-saved first: taking one costs nothing, taking a callee-saved one costs the two
+        // `mov`s that save and restore it. Under pressure the callee-saved registers are there, and
+        // then the saves are a price worth paying - a spill in a loop is paid every iteration, a save
+        // once (this is the `left_to_lend` cliff's replacement; see its comment).
+        free_integer.sort_by_key(|register| (CALLEE_SAVED.contains(register), *register));
+        free_float.sort_by_key(|register| (CALLEE_SAVED_FLOATS.contains(register), *register));
         let free = if float {
             &mut free_float
         } else {

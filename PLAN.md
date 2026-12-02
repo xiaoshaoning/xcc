@@ -1482,7 +1482,18 @@ differential corpus (stdout and exit status must match `clang` at both Cranelift
       and which value spilled instead, is **not established** - the review found the claim without the
       evidence, and it is the same defect this file keeps recording. Reverted, with the numbers here.
 
-      **The instrument that would settle it** is `--explain --opt-level 2`, which prints the allocated form
+      **Settled (`M183`), and it was neither the hint nor the copies**: a leaf function containing a
+      shift or a divide had **two** allocatable registers (`CALLER_SAVED[..2]`), because the scratch pair
+      takes `r10`/`r11` and `left_to_lend` appended the callee-saved set only when that pool came out
+      empty. Two loop-carried variables and every temporary competed for two registers, and the longest
+      intervals lost. The cliff is gone (callee-saved registers are always offered, `regalloc` sorts the
+      free list caller-saved first, and `Allocation::saved` makes an unused register free), which took
+      `mix` from 39 instructions to **34** and the corpus `.text` down 3.5%; **the slots were never the
+      cost**. Rebuilding B on top of the fixed pool gave 36 - worse than slots - and it broke the VLA
+      test, because the dynamic-stack path uses `%r12`-`%r15` as hardcoded scratch that the allocator
+      does not know about. So the order is: make those registers visible, then revisit the copies.
+
+      **The instrument that settled it** is `--explain --opt-level 2`, which prints the allocated form
       of every operation (`[spill+8]` beside the op that spills); the attempt was reverted before that was
       read. Do that first, then decide between "model a live range that wraps a back edge" (the classic
       linear-scan weakness: intervals are built from *linearised* positions, so a value live-in to a loop
