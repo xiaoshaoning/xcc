@@ -478,27 +478,57 @@ impl Positions {
                 }
             }
         }
+        let defined_somewhere: HashSet<VReg> = func
+            .blocks
+            .iter()
+            .flat_map(|block| block.ops.iter().filter_map(|op| op.defined()))
+            .collect();
         let mut intervals: Vec<Option<Interval>> = vec![None; self.value_count];
-        let touch =
-            |reg: VReg, position: usize, defined: bool, intervals: &mut Vec<Option<Interval>>| {
-                let slot = &mut intervals[reg.0 as usize];
-                match slot {
-                    Some(interval) => {
-                        if defined {
-                            interval.start = interval.start.min(position);
-                        }
-                        interval.end = interval.end.max(position);
+        let touch = |reg: VReg,
+                     position: usize,
+                     defined: bool,
+                     intervals: &mut Vec<Option<Interval>>| {
+            let slot = &mut intervals[reg.0 as usize];
+            match slot {
+                Some(interval) => {
+                    if defined {
+                        interval.start = interval.start.min(position);
                     }
-                    None => {
-                        *slot = Some(Interval {
-                            reg,
-                            start: position,
-                            end: position,
-                            hint: None,
-                        });
-                    }
+                    interval.end = interval.end.max(position);
                 }
-            };
+                None => {
+                    // **A value whose first touch is a read is a live range that wraps a back
+                    // edge**, and one `[start, end]` interval cannot represent it: its definition
+                    // is on an edge from a block laid out *after* the block that reads it, so a
+                    // register freed "between" the two is handed to another value and the
+                    // incoming value is destroyed before it is used.
+                    //
+                    // **It cannot happen today, and the slot mechanism is why**: a block
+                    // parameter is loaded from its frame slot at the top of its block, so every
+                    // parameter has a definition before its first read. That is exactly what the
+                    // copies-on-edges design removed, and the first version of it answered 7
+                    // where 9 was right for an eight-line loop (`M184`). Widening the interval to
+                    // `[0, end]` made it correct and still *slower* than the slots (36
+                    // instructions against 34 on `mix`), so the copies are not the way - but the
+                    // assumption they broke is worth a check rather than a comment, because the
+                    // next design to remove the slots will break it again.
+                    // A value with **no definition anywhere** is a parameter arriving in a
+                    // register, which the encoder's prologue fills; only a value that *is*
+                    // defined, just later, is the wrap this is about.
+                    debug_assert!(
+                            defined || !defined_somewhere.contains(&reg),
+                            "v{} is read before it is defined in layout order: its live range                              wraps a back edge, which one interval cannot represent - see M184",
+                            reg.0
+                        );
+                    *slot = Some(Interval {
+                        reg,
+                        start: position,
+                        end: position,
+                        hint: None,
+                    });
+                }
+            }
+        };
         for (index, block) in func.blocks.iter().enumerate() {
             for (offset, op) in block.ops.iter().enumerate() {
                 let position = self.block_start[index] + offset;

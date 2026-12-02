@@ -1500,6 +1500,14 @@ differential corpus (stdout and exit status must match `clang` at both Cranelift
       downstream of the pairing, and the next experiment is a block-by-block print of the machine
       function rather than a diff of `--explain`'s text. The copies stay out.
 
+      **Retired, not deferred (`M184`).** The block-by-block print found it: the allocator gave a block
+      parameter and a temporary in the same block the same register, because the parameter's definition
+      is on edges of blocks laid out *after* the block that reads it - a live range wrapping a back edge,
+      which one `[start, end]` interval cannot express. Widening such an interval to `[0, end]` made the
+      copies *correct*, and they were then **36 instructions on `mix` against the slots' 34**: the copies
+      cost a `mov` the slots do not. So the slots stay, and the assumption they rest on is now a
+      `debug_assert!` in `regalloc` that fires if a future design breaks it again.
+
       **The instrument that settled it** is `--explain --opt-level 2`, which prints the allocated form
       of every operation (`[spill+8]` beside the op that spills); the attempt was reverted before that was
       read. Do that first, then decide between "model a live range that wraps a back edge" (the classic

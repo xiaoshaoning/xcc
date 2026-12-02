@@ -761,13 +761,38 @@ fn explain_listing(
         .map(|((function, func), allocation)| crate::back::Explained {
             name: function.name.clone(),
             cir: crate::back::cir_listing(&module.types, func, names),
-            machine: function
-                .blocks
-                .iter()
-                .flat_map(|block| block.ops.iter().zip(&block.spans))
-                .map(|(op, span)| (*span, located(&format!("{op:?}"), allocation)))
-                .collect(),
+            machine: machine_listing(function, allocation),
             listing: String::new(),
+        })
+        .collect()
+}
+
+/// **The lowered operations, with the block boundaries that make them readable.**
+///
+/// Each block contributes a header, its operations, and its terminator. Without the boundaries two
+/// operations in different blocks print identically, and an edge is invisible - which is how a wrong
+/// value in a loop took three readings to find (`M184`): the listing showed the same register twice and
+/// the reason was that two *different* values had been given it.
+fn machine_listing(
+    function: &MachineFunction,
+    allocation: &regalloc::Allocation,
+) -> Vec<(Span, String)> {
+    function
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(index, block)| {
+            let span = block.spans.first().copied().unwrap_or_default();
+            let header = (span, format!("block {index} ({} ops)", block.ops.len()));
+            let ops = block
+                .ops
+                .iter()
+                .zip(&block.spans)
+                .map(|(op, span)| (*span, located(&format!("{op:?}"), allocation)));
+            let terminator = (span, located(&format!("{:?}", block.term), allocation));
+            std::iter::once(header)
+                .chain(ops)
+                .chain(std::iter::once(terminator))
         })
         .collect()
 }
@@ -1015,6 +1040,34 @@ mod tests {
             last_caller < first_callee,
             "a callee-saved register is offered before a caller-saved one: {:?}",
             registers.integer
+        );
+    }
+
+    /// **The listing shows the block boundaries**, because that is what a reader needs when a value is
+    /// wrong: the operations of a block, where the block starts, and which edge leaves it. One block with
+    /// two operations contributes four lines - a header, the operations, and the terminator - and the
+    /// terminator's registers are resolved like any other operation's.
+    #[test]
+    fn the_listing_names_each_block_and_its_terminator() {
+        let func = a_leaf_with_a_shift();
+        let allocation = regalloc::allocate(&func);
+        let listing = machine_listing(&func, &allocation);
+        assert_eq!(
+            listing.len(),
+            1 + 2 + 1,
+            "header, two operations, terminator"
+        );
+        assert_eq!(listing[0].1, "block 0 (2 ops)");
+        assert!(
+            listing[3].1.starts_with("Return("),
+            "the terminator is last: {:?}",
+            listing[3].1
+        );
+        // The terminator reads the value the second operation defined, so its register is resolved.
+        assert!(
+            !listing[3].1.contains("VReg("),
+            "a terminator's values are located too: {:?}",
+            listing[3].1
         );
     }
 

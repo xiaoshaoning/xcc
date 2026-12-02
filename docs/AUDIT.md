@@ -786,6 +786,63 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M184 - 2026-12-01 - the interval model cannot draw a loop, and the listing could not show it
+
+`M183` ended with the wrong value unexplained and the next instrument named: a block-by-block print of
+the machine function. That print found the cause in one attempt, after two explanations that were wrong
+because the listing could not show what they assumed.
+
+**The listing could not tell two values apart.** `--explain` at level 2 prints each operation with the
+*locations* the allocator chose (`M143`), which is what makes it readable - and which makes two different
+virtual registers that landed in one physical register print **identically**. Every reading of "both
+copies take `%rbx` as their source" was therefore an inference, and it was the wrong one. The listing now
+prints `block N (M ops)` before each block and the terminator after it, and with the raw `VReg(n)`
+spelling the truth was immediate:
+
+```
+block 3 (3 ops)
+  Binary { dst: VReg(7), op: Add, left: VReg(2), right: Immediate(1) }   # v7 = i + 1
+  Canonical { dst: VReg(2), src: VReg(7) }                               # i  = v7
+  Canonical { dst: VReg(3), src: VReg(6) }                               # total = v6, block 3's parameter
+  Jump(1)
+```
+
+The copies were right all along. The parameter `VReg(6)` and the temporary `VReg(7)` were given the
+**same register**, and `VReg(7)` is defined at the *first* operation of that block while the parameter is
+read at the *third*.
+
+**Why the allocator did that**, printed with a two-line instrument on the interval list:
+
+```
+v6 [11,18]   v7 [9,10]
+```
+
+No overlap, so a linear scan is entitled to reuse the register - and it is wrong. `VReg(6)` is a block
+parameter whose definition is on the edges of blocks 4 and 6, which are laid out **after** the block that
+reads it: positions 13 and 17, against a read at 11. Its live range wraps the back edge, and one
+`[start, end]` interval cannot say "live here, and again from there round to here". A slot cannot be hurt
+by that, because a slot is memory: the register allocated "between" the two ends holds something else for
+a while and the parameter's value is still in the frame. **That is the whole reason the slot mechanism
+survived and the copies did not** - not its instruction count.
+
+**The fix makes the design work and the design still loses.** Widening the interval of a value whose
+first touch is a read to `[0, end]` made the copies answer correctly (9 and 15 where the eight-line loop
+had said 7), and on `mix` the copies were then **36 instructions against the slots' 34**: the copies cost
+a `mov` each that the slots do not, and the widening costs registers. So the parallel-copy seam is not
+worth building for this back end, and the plan's first item is retired rather than deferred.
+
+With the slots the widening was measured to be **free** (`mix` 34 unchanged, corpus `.text` 69 680
+unchanged) because it never fires - which means it is not a branch, it is an assumption. So it is now a
+`debug_assert!` instead: a value that is read before it is defined *somewhere later in layout* aborts with
+a sentence naming the wrap. A value that is never defined at all is left alone - that is a parameter
+arriving in a register, which the encoder's prologue fills, and the first version of the assertion fired
+on exactly that in `M181`'s hand-built function before it was made precise. The check runs in every debug
+test, so the next design that removes the slots finds out immediately instead of compiling a wrong answer.
+
+**Two lessons, both already in this file.** A two-line measurement (the interval list) settled in a minute
+what three rounds of reading a listing had got wrong; and an explanation is not a measurement - the
+"hardcoded `r12`-`r15`" story survived two commits before being checked.
+
 ### M183 - 2026-12-01 - the cliff in the register pool, which was not the seam at all
 
 `M182` ended with a question it could not answer from the armchair: **why did the hint not apply** when
