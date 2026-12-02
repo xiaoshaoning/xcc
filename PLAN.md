@@ -1465,6 +1465,24 @@ differential corpus (stdout and exit status must match `clang` at both Cranelift
       What it needs is the SSA-elimination problem proper: register block parameters plus **parallel
       copies on edges with cycle breaking**, or live-range splitting in the allocator. It is the biggest
       single item and the plan's ordering was wrong about it.
+
+      **Tried, and it made things worse - the measurement matters.** The cheap half was built
+      (`2026-12-01`): every edge copies into the parameter's own value with `Op::Canonical`, the block
+      reads that value directly, the frame slots stay laid out and unaddressed. **`mix` went from 39
+      instructions to 43.** The stores left and the *allocator* put the traffic straight back: a
+      loop-carried parameter is live across the whole loop with no hint, so it was spilled, and every
+      copy became `mov scratch -> spill`. With slots, the machine did that spilling for the price of one
+      `mov` in each direction; without them the allocator's own spilling costs a scratch move as well.
+
+      So **B alone does not pay**, and the honest conclusion is that this item is all-or-nothing: either
+      the allocator learns to keep a parameter in a register across a loop (hints from the edge copies,
+      or live-range splitting), or nothing is gained by moving the copies out of memory. Reverted, with
+      the numbers here rather than the idea.
+
+      Two facts the attempt produced for free: a **float** parameter cannot use that path at all -
+      `Canonical` moves an integer and panics on an XMM register ("a floating-point value read as an
+      integer"), so floats need a `movsd` copy op - and the frame still reserves the slots, so a real fix
+      also deletes `param_offsets`/`frame_bytes` bookkeeping once nothing addresses it.
 - [ ] **9. A peephole in the encoder.** `mov dst, src` where both are already the same register;
       `lea 0(%reg)` as a plain `mov`; and **the zero-extension after a 32-bit operation when the consumer
       only reads 32 bits** - three of the `mov %r9d,%r9d` in the `mix` loop are of that kind, because the
