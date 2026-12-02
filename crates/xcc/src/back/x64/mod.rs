@@ -864,6 +864,55 @@ fn data_section(module: &crate::cir::Module) -> Result<coff::Data, NotYet> {
 mod tests {
     use super::*;
 
+    /// **A multiply by a constant that does not fit `imul`'s immediate must not panic.** The encoder
+    /// writes the constant into `69 /r id` when it fits, and materialises it into the destination when
+    /// it does not; that second path used to fall into `binary_immediate`, which is the `81`-group path
+    /// and says so with an `expect`.
+    ///
+    /// **No C program can reach it today**, and that is why it needs a hand-built operation rather than
+    /// a source file: the lowering marks a constant carryable only when it fits, so a constant too big
+    /// arrives as a value. The path exists to make the encoder total - a constant shared between a
+    /// multiply and an addition would take it - so it is tested where it lives.
+    #[test]
+    fn a_multiply_by_a_constant_too_big_for_the_immediate_encodes() {
+        let dividend = VReg(0);
+        let product = VReg(1);
+        let block = MachineBlock {
+            ops: vec![Op::Binary {
+                dst: product,
+                op: BinOp::Mul,
+                left: dividend,
+                // 5 000 000 000 does not survive `imul`'s sign-extended `id`.
+                right: Operand::Immediate(5_000_000_000),
+                size: 8,
+                signed: false,
+            }],
+            spans: vec![Span::default()],
+            term: BlockTerm::Return(Some(product)),
+        };
+        let func = MachineFunction {
+            name: "f".to_owned(),
+            external: true,
+            frame_bytes: 0,
+            outgoing_slots: 0,
+            classes: vec![Class::Integer, Class::Integer],
+            returned: vec![product],
+            param_count: 1,
+            makes_call: false,
+            variadic: false,
+            dynamic_stack: false,
+            blocks: vec![block],
+        };
+        let allocation = regalloc::allocate(&func);
+        let encoded = encode::function(&func, &allocation);
+        // `0F AF` is `imul r, r/m`, and the constant is in a register rather than the field.
+        assert!(
+            encoded.code.windows(2).any(|pair| pair == [0x0F, 0xAF]),
+            "the register form was not emitted: {:02x?}",
+            encoded.code
+        );
+    }
+
     /// **The listing's three cases**, which is what makes it honest: a value with a register, one in
     /// a frame slot, and one the allocator never gave a place - the last keeps its `v<n>` rather than
     /// naming `locations`' filler entry, which would be a register that is not there.

@@ -786,6 +786,38 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M181 - 2026-12-01 - the expect that a review turned into a path, and the test that had to be hand-built
+
+Review of the `imul` immediate. The encoding is right - `69 /r id` for a value that fits the sign-extended
+`id`, `6B /r ib` for a byte, register form otherwise, and the fit rule is one function the elision also
+asks. What it exposed is a path with an `expect` on it.
+
+**A multiply whose constant does not fit fell into `binary_immediate`**, which is the `81`-group path and
+asserts its own precondition: *"only an operation with an immediate field gets here"*. That panics the
+compiler. It is unreachable from C today - the lowering marks a constant carryable only when it fits, so
+a big constant arrives as a value - but `carried_constants` marks a constant carryable if **any** of its
+uses can carry it, so a value shared between a multiply and an addition takes the path. A panic on a legal
+program is worse than the slower form, so the fallback exists: materialise the constant into the
+destination and use `imul r, r/m` (commutative, so no scratch).
+
+**And the test for it could not be a C file.** The first version compiled
+`unsigned long long f(unsigned long long x) { return x * 5000000000ull; }` and asserted the object was
+non-empty - which passes with or without the fallback, because that source does not reach it. The path is
+only reachable with `Binary { right: Immediate(big) }` in a machine function, so the test builds one: a
+`MachineBlock` with one op, `regalloc::allocate`, `encode::function`, and an assertion that `0F AF`
+appears (the register form) rather than the immediate field. Checked by mutation: replacing the fallback
+with the old `binary_immediate` call makes it fail with exactly the message above.
+
+The review's other checks: `multiply_immediate_fits` distinguishes the two widths correctly (a 32-bit
+product may use any bit pattern, `0xFFFFFFFF` is `imul $-1`; a 64-bit one may not), the three-operand form
+does not clobber the destination, and the whole suite is green - `224` unit (+1), `7` x64, `418`
+differential.
+
+**Two lessons, both this arc's**: an `expect` in an encoder is a promise about a caller, and the caller is
+another module - so the promise needs a test at the seam, not at the source. And a test that passes
+against the unfixed code is a test of something else, which is why the mutation was run before the commit
+rather than after.
+
 ### M179 - 2026-12-01 - the two rules that disagreed about a byte
 
 Review of the shift-immediate change, and it had a wrong-code bug in it - found by asking the question the

@@ -915,19 +915,38 @@ impl Encoder<'_> {
         // `mov` to materialise the constant and then `0F AF` against it: two instructions per multiply,
         // in the hot loop the benchmark is made of.
         if let Operand::Immediate(value) = right {
-            if op == BinOp::Mul && multiply_immediate_fits(value, size) {
-                let source = self.read(left);
-                let target = self.destination(dst);
-                self.prefix_w(target, source);
-                if i8::try_from(value as i32).is_ok() {
-                    self.byte(0x6B); // imul r, r/m, imm8
-                    self.modrm(3, target.0, source);
-                    self.byte(value as u8);
-                } else {
-                    self.byte(0x69); // imul r, r/m, imm32
-                    self.modrm(3, target.0, source);
-                    self.bytes(&(value as u32).to_le_bytes());
+            if op == BinOp::Mul {
+                if multiply_immediate_fits(value, size) {
+                    let source = self.read(left);
+                    let target = self.destination(dst);
+                    self.prefix_w(target, source);
+                    if i8::try_from(value as i32).is_ok() {
+                        self.byte(0x6B); // imul r, r/m, imm8
+                        self.modrm(3, target.0, source);
+                        self.byte(value as u8);
+                    } else {
+                        self.byte(0x69); // imul r, r/m, imm32
+                        self.modrm(3, target.0, source);
+                        self.bytes(&(value as u32).to_le_bytes());
+                    }
+                    self.canonicalise(target, size, signed);
+                    self.write(dst, target);
+                    self.release();
+                    return;
                 }
+                // **A multiply whose constant does not fit takes the register form**, with the
+                // constant materialised into the destination's own register first: `imul` is
+                // commutative, so `dst = left * dst` is the answer, and no scratch is needed. This path
+                // used to reach `binary_immediate`, which is the `81` group and says so with an
+                // `expect` - so a constant shared between a multiply and an addition (the elision marks
+                // a constant carryable if *any* of its uses can carry it) would have panicked.
+                let target = self.destination(dst);
+                self.mov_imm(target, value);
+                let source = self.read(left);
+                self.prefix_w(target, source);
+                self.byte(0x0F);
+                self.byte(0xAF); // imul r, r/m
+                self.modrm(3, target.0, source);
                 self.canonicalise(target, size, signed);
                 self.write(dst, target);
                 self.release();
