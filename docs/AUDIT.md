@@ -786,6 +786,55 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M182 - 2026-12-01 - the design question answered by building it, and the explanation that was still a guess
+
+The O1 checklist made the allocator seam the first item, with two designs on the table: **A**, block
+parameters become values the allocator places (parallel copies on edges, cycle-broken), and **B**, the
+same copies but the frame slots stay laid out. A read better on paper - one representation of "where a
+parameter lives" instead of two - and B was chosen. So B was built.
+
+**What B was.** Each edge copies into the target parameter's own value with `Op::Canonical`; the block
+reads that value directly and no longer loads from a slot; a cycle (the swap `(a, b) = (b, a)`, which no
+corpus program contains) is broken by saving one source in a temporary, which is the standard
+sequentialisation of a parallel copy. Float parameters could not take the path at all: `Canonical`
+performs an **integer** move and panics on an XMM register - "a floating-point value read as an integer"
+- so those keep the slot pair. The slots, meanwhile, are still laid out (`param_offsets`, `frame_bytes`)
+and nothing addresses them.
+
+**What it measured.** `mix` went from **39 instructions to 43**. The stores left and the allocator put
+the traffic straight back: the loop-carried parameters were spilled, and each copy became
+`mov scratch -> spill`. With slots, the machine did the keeping for one `mov` in each direction; without
+them the allocator's own spilling costs a scratch move on top. Reverted - the numbers are in `PLAN.md`,
+not the idea.
+
+**What the review found.** The note that recorded this said the item was *all-or-nothing*: either the
+allocator learns to keep a parameter in a register across a loop, or nothing is gained. That is not
+supported by the code. `hint_source` already maps `Op::Canonical { src }` to its source, and the
+allocator already asks that hint at the definition point (`free.contains(register)` on the source's
+register). So a coalescing hint existed and was consulted, and *why* it did not apply - and which value
+spilled instead - was never measured. The note now says so, and names the instrument that would settle
+it: `--explain --opt-level 2` prints the allocated form of every operation, `[spill+8]` beside the op
+that spills, and the attempt was reverted before that was read.
+
+That is the third time this arc has written a **hypothesis as a finding** (`M161` "if", `M172`
+"the same four shapes", here "all-or-nothing") - and the tell is the same each time: the sentence
+explains the number instead of reporting it. A measurement without an explanation is a fact; an
+explanation without a measurement is a guess wearing a fact's clothes.
+
+**And the gate that failed without saying why.** The review ran four targets in one loop that kept only
+the `test result` line, and `differential` came back `FAILED` after **1371 seconds** - thirteen times its
+normal 102. With the message thrown away there was nothing to diagnose, so it was re-run: `418 ran, 4
+refused, 44 skipped, 0 timed out, 0 mismatched`, identical to the recorded baseline. The failure was the
+machine's load, not a disagreement with `clang -O0`. A gate whose message a script discards has to be run
+twice to be believed, and this project has now paid for that lesson twice - the other being `M147`'s
+"read the gate's output to the end".
+
+**What the attempt is worth.** It cost one afternoon and bought: the knowledge that the cheap half does
+not pay on its own (`mix`, instruction count, deterministic), two facts about the seam (floats need a
+float move op; the slot bookkeeping is dead weight once the copies exist), and a much sharper question
+for next time - *why did the hint not apply?* - which the checklist could not have asked before the code
+existed.
+
 ### M181 - 2026-12-01 - the expect that a review turned into a path, and the test that had to be hand-built
 
 Review of the `imul` immediate. The encoding is right - `69 /r id` for a value that fits the sign-extended

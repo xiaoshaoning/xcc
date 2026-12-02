@@ -1474,10 +1474,20 @@ differential corpus (stdout and exit status must match `clang` at both Cranelift
       copy became `mov scratch -> spill`. With slots, the machine did that spilling for the price of one
       `mov` in each direction; without them the allocator's own spilling costs a scratch move as well.
 
-      So **B alone does not pay**, and the honest conclusion is that this item is all-or-nothing: either
-      the allocator learns to keep a parameter in a register across a loop (hints from the edge copies,
-      or live-range splitting), or nothing is gained by moving the copies out of memory. Reverted, with
-      the numbers here rather than the idea.
+      So **B alone did not pay on this loop**. What that does *not* establish is *why*, and the first
+      version of this note said "all-or-nothing: the allocator must learn to keep a parameter in a
+      register" - which the code does not support: `hint_source` **already** covers
+      `Op::Canonical { src }`, and the allocator consults the hint (`free.contains(register)` on the
+      source's register at the definition point). So a hint existed and was asked for; whether it applied,
+      and which value spilled instead, is **not established** - the review found the claim without the
+      evidence, and it is the same defect this file keeps recording. Reverted, with the numbers here.
+
+      **The instrument that would settle it** is `--explain --opt-level 2`, which prints the allocated form
+      of every operation (`[spill+8]` beside the op that spills); the attempt was reverted before that was
+      read. Do that first, then decide between "model a live range that wraps a back edge" (the classic
+      linear-scan weakness: intervals are built from *linearised* positions, so a value live-in to a loop
+      head and defined at its edge has a shape the scan does not represent) and "the hint needs to be
+      asked later, when the source has died".
 
       Two facts the attempt produced for free: a **float** parameter cannot use that path at all -
       `Canonical` moves an integer and panics on an XMM register ("a floating-point value read as an
