@@ -854,10 +854,35 @@ whenever the frame pointer is in use, which is exactly the variable-length-array
 allocation moving `rsp` cannot touch a spill. Checked before it was written, which is the only reason it
 is not in this paragraph as a finding.
 
-So: the value a loop-carried parameter receives is another parameter's source, every edge is balanced,
-and the slots do not have the problem. The next measurement is one small program - a loop with a
-variable-length array and an accumulator - printed through `--opt-level 2 --explain` in both forms and
-diffed, which is a thing to read rather than a thing to reason about.
+So the next measurement was one small program read through `--opt-level 2 --explain`. It did not stay
+small, and it changed the answer twice.
+
+**The variable-length array is not involved.** Eight lines reproduce it, with no VLA anywhere:
+
+```c
+int g(void) {
+  int total = 0;
+  for (int i = 0; i < 6; i++) {
+    if (i % 2 == 0) continue;
+    total = total + i;
+  }
+  return total;
+}
+```
+
+The answer should be 9 (1 + 3 + 5). With the copies it is **7**; with the slots it is 9. What the shape
+needs is a **`continue`** - a jump that is not the loop's back edge - plus a loop-carried accumulator. The
+earlier VLA test failed for this reason and not for its VLA, which is the second time this milestone's
+first reading of a failure was wrong.
+
+**And the copy loop is not mispairing.** Instrumenting `store_parameters` printed every edge's
+`(destination parameter, source argument)` pairs as value numbers; they are distinct, and the counts
+match on every edge (`[(24, 3), (25, 1)]`, `[(24, 11), (25, 26)]`). The listing for `g` still shows the
+increment edge's second copy taking `i + 1`'s register, so the wrong value is produced **downstream of
+the pairing**: one register holds two values at once, or a destination is written where the encoder
+reads a source. That is where the next experiment starts - a block-by-block print of the machine
+function, because `--explain` prints operations and not block boundaries, and reading a diff of it is
+what produced the two wrong explanations above.
 
 **Two gates tightened.** The corpus-size ceiling had drifted 15% above the measurement (81 950 against
 69 680) so a thousand bytes of growth would not have moved it; it is now 70 000, just above the new
