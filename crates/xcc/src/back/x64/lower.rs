@@ -350,6 +350,18 @@ impl FunctionLowering<'_> {
                     {
                         carryable.insert(*right);
                     }
+                    // **A multiply carries its constant in `69 /r id` instead**, and only when that
+                    // constant survives the encoding: `M179` recorded what happens when the elision
+                    // and the encoding disagree about what fits - a value read from a register nothing
+                    // defined.
+                    Inst::Binary {
+                        op: BinOp::Mul,
+                        right,
+                        ty,
+                        ..
+                    } if fits_multiply(func, self, *right, *ty) => {
+                        carryable.insert(*right);
+                    }
                     Inst::Compare { right, .. } => {
                         carryable.insert(*right);
                     }
@@ -1245,6 +1257,18 @@ fn canonical(bits: u64, size: u8, signed: bool) -> u64 {
 /// shift reading a register nothing had defined.
 fn count_fits(func: &Func, value: Value) -> bool {
     defining_constant(func, value).is_some_and(super::encode::shift_count_fits)
+}
+
+/// Whether a multiply by `value`, at `value`'s own width, fits `imul`'s immediate field.
+fn fits_multiply(
+    func: &Func,
+    lowerer: &FunctionLowering<'_>,
+    value: Value,
+    ty: crate::types::TypeId,
+) -> bool {
+    let size = lowerer.types.size_of(ty).unwrap_or(8).min(8) as u8;
+    defining_constant(func, value)
+        .is_some_and(|bits| super::encode::multiply_immediate_fits(bits, size))
 }
 
 /// The constant a `Const` instruction gives `value`, if one defines it.

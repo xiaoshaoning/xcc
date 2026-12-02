@@ -1469,11 +1469,17 @@ differential corpus (stdout and exit status must match `clang` at both Cranelift
       `lea 0(%reg)` as a plain `mov`; and **the zero-extension after a 32-bit operation when the consumer
       only reads 32 bits** - three of the `mov %r9d,%r9d` in the `mix` loop are of that kind, because the
       machine value is 64 bits and only the type table knows the C value is 32.
-- [x] **9a. Immediates for shifts and multiplies.** Done for shifts (`2026-12-01`): `x >> 13` used to cost
-      `mov $0xd,%r8d` + `mov %r8,%rcx` + `shr %cl`, and is one `shr $0xd,%r8` now - three instructions
-      fewer in the `mix` loop, **2% on that shape** measured back to back (309-312 ms against 303), with
-      the corpus, the encoder tests and the differential gate unchanged. `imul $imm` is not done: the
-      `mov $0x19660d,%r9d` before the multiply is still there, and it is the same shape.
+- [x] **9a. Immediates for shifts and multiplies.** Done (`2026-12-01`). `x >> 13` used to cost
+      `mov $0xd,%r8d` + `mov %r8,%rcx` + `shr %cl` and is one `shr $0xd,%r8`; `x * 1664525` used to cost
+      `mov $0x19660d,%r9d` + `imul %r10,%r9` and is one `imul $0x19660d,%r10,%r9` (the three-operand
+      form, so it does not clobber the destination either). The `mix` function: **43 instructions to 39**,
+      deterministic and measured. The *runtime* of that change is **not claimed**: the machine's noise
+      floor moved `clang -O0`'s own number by 20% between rounds that afternoon, so the timings taken
+      said both "2% faster" and "8% slower" depending on the minute. Instruction count is the number to
+      trust here until a quieter measurement exists. One trap recorded: a multiply's immediate is
+      `69 /r id`, **not** the `81` group, so its fit rule is its own
+      (`encode::multiply_immediate_fits`) - and the elision asks the same function, which is the lesson
+      `M179` learned about shifts the hard way.
 
 **Order matters**: 1, 2 and 6 are what the benchmark rewards; 3 and 4 are what real programs reward; 5 and 7
 are cheap and safe; 8 is the expensive one that must be measured before it is believed.

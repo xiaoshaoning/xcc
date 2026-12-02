@@ -910,9 +910,29 @@ impl Encoder<'_> {
     /// already there. This is where most of the code size is won: the naive form moves both operands
     /// into scratch registers and the result out again, three moves around one `add`.
     fn binary(&mut self, dst: VReg, op: BinOp, left: VReg, right: Operand, size: u8, signed: bool) {
-        // A constant operand is written into the instruction's immediate field: `81 /ext id`, or
-        // `83 /ext ib` when a byte is enough, which is how `x + 1` stops paying for a `mov` first.
+        // **A multiply's constant is `imul $imm, src, dst`** - `69 /r id`, which is not the `81` group
+        // the other operations use, so it is asked about separately. Before this, `x * 1664525` cost a
+        // `mov` to materialise the constant and then `0F AF` against it: two instructions per multiply,
+        // in the hot loop the benchmark is made of.
         if let Operand::Immediate(value) = right {
+            if op == BinOp::Mul && multiply_immediate_fits(value, size) {
+                let source = self.read(left);
+                let target = self.destination(dst);
+                self.prefix_w(target, source);
+                if i8::try_from(value as i32).is_ok() {
+                    self.byte(0x6B); // imul r, r/m, imm8
+                    self.modrm(3, target.0, source);
+                    self.byte(value as u8);
+                } else {
+                    self.byte(0x69); // imul r, r/m, imm32
+                    self.modrm(3, target.0, source);
+                    self.bytes(&(value as u32).to_le_bytes());
+                }
+                self.canonicalise(target, size, signed);
+                self.write(dst, target);
+                self.release();
+                return;
+            }
             return self.binary_immediate(dst, op, left, value, size, signed);
         }
         let Operand::Value(right) = right else {
@@ -2334,6 +2354,20 @@ impl Encoder<'_> {
 /// The lowering asks this same question when it decides whether a constant may travel inside the
 /// instruction instead of being materialised. One answer, so the two cannot disagree about which
 /// operations the encoder can be asked for.
+/// Whether a multiply's constant fits the immediate field of `imul`.
+///
+/// **A different rule from [`immediate_extension`]**, because `imul` is not in the `81` group: its
+/// immediate is `69 /r id`, and in 64-bit mode that `id` is sign-extended - so a 32-bit product may use
+/// every bit pattern (`0xFFFFFFFF` is `imul $-1`), while a 64-bit product may only use a value that
+/// survives the sign extension. The lowering asks this before eliding the constant's `Const`, which is
+/// the trap `M179` recorded for shifts: the elision and the encoding must agree about what fits.
+pub(crate) fn multiply_immediate_fits(value: u64, size: u8) -> bool {
+    match size {
+        8 => i64::from(value as i32) == value as i64,
+        _ => value <= u64::from(u32::MAX),
+    }
+}
+
 /// Whether a shift count fits the `imm8` field of `C1 /digit ib`.
 ///
 /// **One rule, two callers**: the lowering decides with it whether to write the count into the
