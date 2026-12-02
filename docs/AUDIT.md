@@ -870,14 +870,18 @@ int g(void) {
 }
 ```
 
-The answer should be 9 (1 + 3 + 5). With the copies it is **7**; with the slots it is 9. What the shape
-needs is a **`continue`** - a jump that is not the loop's back edge - plus a loop-carried accumulator. The
-earlier VLA test failed for this reason and not for its VLA, which is the second time this milestone's
-first reading of a failure was wrong.
+The answer should be 9 (1 + 3 + 5). With the copies it is **7**; with the slots it is 9. What separates
+it from the loop that works is a **`continue`** - a jump that is not the loop's back edge - and that is a
+comparison rather than an inference, because both loops were in **one translation unit, one binary, one
+set of options**: `g` with the `continue` answers 7, and `h` beside it - the same loop with a
+variable-length array and no `continue` - answers 15, which is right. The earlier VLA test failed for
+this reason and not for its VLA, which is the second time this milestone's first reading of a failure was
+wrong.
 
 **And the copy loop is not mispairing.** Instrumenting `store_parameters` printed every edge's
-`(destination parameter, source argument)` pairs as value numbers; they are distinct, and the counts
-match on every edge (`[(24, 3), (25, 1)]`, `[(24, 11), (25, 26)]`). The listing for `g` still shows the
+`(destination parameter, source argument)` pairs as value numbers: on every edge of these two programs
+the counts match and the pairs are distinct (`[(24, 3), (25, 1)]`, `[(24, 11), (25, 26)]`) - three
+programs, not the corpus, and the record says which. The listing for `g` still shows the
 increment edge's second copy taking `i + 1`'s register, so the wrong value is produced **downstream of
 the pairing**: one register holds two values at once, or a destination is written where the encoder
 reads a source. That is where the next experiment starts - a block-by-block print of the machine
