@@ -786,6 +786,40 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M191 - 2026-12-01 - the verifier is 44% of the pass that was being measured
+
+`M190` left one question: 1 050 allocations per function inside `mem2reg`, which is neither a per-function
+constant nor "reserve a collection once". The answer needed a level below the pass, so `mem2reg::run`'s
+stages were counted with the shared counter, over `sqlite3.c`'s 2 564 functions:
+
+| phase | allocations | per function | share of the pass |
+|---|---|---|---|
+| prologue (`used_values`, `address_chains`, `escaping_slots`) | 1 028 654 | 401 | 38% |
+| control-flow facts (tree, successors, predecessors, frontiers, children) | 307 747 | 120 | 11% |
+| planning, per slot | 125 453 | 49 | 5% |
+| the load/store index | 41 944 | 16 | 2% |
+| apply | 25 860 | 10 | 1% |
+| finding the slots | 4 111 | 2 | 0% |
+| **sum** | **1 533 769** | | |
+
+The pass's own row says **2 738 071**. The difference - **1 204 302, or 44% of the row** - is not the pass at
+all: it is `checked`, which runs the pass and then **the verifier**. So the largest single item in the pass
+pipeline's allocations was the thing checking the passes, and the attribution question "which collection"
+had an answer one layer up.
+
+**And the verifier's allocation is per instruction**, by construction: its dominance check walks
+`for used in used_values(inst)`, and `used_values` returns a `Vec` - one allocation per instruction, and the
+verifier runs after **each of six passes** plus once for the front end. At roughly a million CIR
+instructions in `sqlite3.c` that is about **seven allocations per instruction for checking**, against
+eighteen million for the whole compile.
+
+**The next change is therefore named and cheap**: an `Inst::each_operand` visitor - the same match as
+`rewrite_values` already has - with `used_values` implemented on top of it, so the verifier can walk operands
+without building a vector per instruction. That removes an allocation per instruction per check, changes no
+verifier semantics, and is gated by every suite in the repository, because the verifier runs in all of them.
+It is also the first item in this arc that is pure overhead: no output changes, only the price of checking
+it.
+
 ### M190 - 2026-12-01 - the counter moved into the library, and the split arrived with it
 
 `M189` named the instrument the next measurement needed: the counting allocator lived in a *test* while
