@@ -91,13 +91,25 @@ impl Pass {
 /// The verifier that runs after each pass is inside the row of the pass it checks, because that is
 /// where its cost belongs: it is the price of running that pass, not a pass of its own.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct PassTimes([std::time::Duration; Pass::ALL.len()]);
+pub struct PassTimes {
+    durations: [std::time::Duration; Pass::ALL.len()],
+    /// **Allocations per pass**, from the shared counter: zero unless the running binary installed a
+    /// counting allocator. Beside the duration because they are one measurement of one pass - and
+    /// because the pass that allocates most is not always the pass that takes longest.
+    allocations: [u64; Pass::ALL.len()],
+}
 
 impl PassTimes {
     /// Add one pass's time. `pass` is the enum rather than a field name, so a pass that is added to
     /// the pipeline cannot be silently unmeasurable.
-    pub fn record(&mut self, pass: Pass, elapsed: std::time::Duration) {
-        self.0[pass as usize] += elapsed;
+    pub fn record(&mut self, pass: Pass, elapsed: std::time::Duration, allocations: u64) {
+        self.durations[pass as usize] += elapsed;
+        self.allocations[pass as usize] += allocations;
+    }
+
+    /// Each pass's allocation count, in the order [`Pass::ALL`] lists them.
+    pub fn allocations(self) -> [u64; Pass::ALL.len()] {
+        self.allocations
     }
 
     /// Add another unit's times to these.
@@ -106,8 +118,9 @@ impl PassTimes {
     /// one must too. It used to be assigned, which made a link report the last unit's passes beside
     /// every unit's preprocess: two halves of one table measuring different things.
     pub fn merge(&mut self, other: PassTimes) {
-        for index in 0..self.0.len() {
-            self.0[index] += other.0[index];
+        for index in 0..Pass::ALL.len() {
+            self.durations[index] += other.durations[index];
+            self.allocations[index] += other.allocations[index];
         }
     }
 
@@ -115,12 +128,12 @@ impl PassTimes {
     pub fn rows(&self) -> impl Iterator<Item = (&'static str, std::time::Duration)> + '_ {
         Pass::ALL
             .iter()
-            .map(|pass| (pass.name(), self.0[*pass as usize]))
+            .map(|pass| (pass.name(), self.durations[*pass as usize]))
     }
 
     /// The sum, which is what `--time-report` prints as `passes`.
     pub fn total(&self) -> std::time::Duration {
-        self.0.iter().sum()
+        self.durations.iter().sum()
     }
 }
 
@@ -149,8 +162,13 @@ pub fn optimise(
     // program the linker accepts. See [`unused`].
     let mut times = PassTimes::default();
     let clock = std::time::Instant::now();
+    let before_allocations = crate::allocations::now();
     let removed = unused::remove(module, names);
-    times.record(Pass::Unused, clock.elapsed());
+    times.record(
+        Pass::Unused,
+        clock.elapsed(),
+        crate::allocations::now() - before_allocations,
+    );
     let mut changes = Changes {
         functions: removed,
         ..Changes::default()
@@ -170,34 +188,59 @@ pub fn optimise(
         // Dead first: `dce` would otherwise remove a definition in one dead block and leave its use
         // in another, which is a broken function by the verifier's lights and nobody's fault.
         let clock = std::time::Instant::now();
+        let before_allocations = crate::allocations::now();
         checked(func, &module.types, "prune", prune::run).map_err(fail)?;
-        times.record(Pass::Prune, clock.elapsed());
+        times.record(
+            Pass::Prune,
+            clock.elapsed(),
+            crate::allocations::now() - before_allocations,
+        );
         let before = mem2reg::count_memory(func);
         let clock = std::time::Instant::now();
+        let before_allocations = crate::allocations::now();
         changes.slots += checked(func, &module.types, "mem2reg", |func| {
             mem2reg::run(func, &module.types)
         })
         .map_err(fail)?;
-        times.record(Pass::Mem2Reg, clock.elapsed());
+        times.record(
+            Pass::Mem2Reg,
+            clock.elapsed(),
+            crate::allocations::now() - before_allocations,
+        );
         let after = mem2reg::count_memory(func);
         changes.memory += before.saturating_sub(after);
         // A condition's truth test goes first: it is the one pass that *removes* a comparison rather
         // than folding it, and what it leaves is what the branch can carry.
         let clock = std::time::Instant::now();
+        let before_allocations = crate::allocations::now();
         changes.simplified += checked(func, &module.types, "truth", truth::run).map_err(fail)?;
-        times.record(Pass::Truth, clock.elapsed());
+        times.record(
+            Pass::Truth,
+            clock.elapsed(),
+            crate::allocations::now() - before_allocations,
+        );
         // Folding runs after `mem2reg`, because promotion is what turns a local's value into a
         // constant in the first place.
         let clock = std::time::Instant::now();
+        let before_allocations = crate::allocations::now();
         changes.folded += checked(func, &module.types, "fold", |func| {
             fold::run(func, &module.types)
         })
         .map_err(fail)?;
-        times.record(Pass::Fold, clock.elapsed());
+        times.record(
+            Pass::Fold,
+            clock.elapsed(),
+            crate::allocations::now() - before_allocations,
+        );
         // Folding is what makes instructions dead, so this runs last and to a fixpoint of its own.
         let clock = std::time::Instant::now();
+        let before_allocations = crate::allocations::now();
         changes.dead += checked(func, &module.types, "dce", dce::run).map_err(fail)?;
-        times.record(Pass::Dce, clock.elapsed());
+        times.record(
+            Pass::Dce,
+            clock.elapsed(),
+            crate::allocations::now() - before_allocations,
+        );
     }
     Ok((changes, times))
 }

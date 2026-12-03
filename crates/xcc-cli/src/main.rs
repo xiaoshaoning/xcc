@@ -5,6 +5,37 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{ArgAction, Parser, ValueEnum};
+
+/// **The counting allocator, installed only when this build asks for it.**
+///
+/// An atomic increment per allocation is a few nanoseconds, and `sqlite3.c` allocates eighteen million
+/// times - tens of milliseconds on a four-second compile, paid by every user for a number almost nobody
+/// wants. So the wrapper lives behind `--features allocation-count` and the *counter* is in the library,
+/// which means the ratchet test and this report count the same thing.
+#[cfg(feature = "allocation-count")]
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+#[cfg(feature = "allocation-count")]
+struct Counting;
+
+// SAFETY: every method forwards to `System` unchanged; the only addition is the shared counter.
+#[cfg(feature = "allocation-count")]
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        xcc::allocations::record();
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        xcc::allocations::record();
+        unsafe { std::alloc::System.realloc(ptr, layout, size) }
+    }
+}
 use xcc::{Compile, Options, SourceFile};
 
 #[derive(Parser, Debug)]
@@ -663,6 +694,26 @@ fn report_timings(compiler: &Compile) {
         eprintln!("  {name:<10} {:>8} {:>6}", amount(value), share(value));
     }
     eprintln!("{:<12} {:>8}", "total", amount(total));
+    // **Allocations per stage, when the counter is installed.** A build without the allocator reads
+    // zero everywhere, and printing a column of zeroes would be a warning that appears on every run -
+    // so the block is absent unless something counted. The rows are the same four stages, because a
+    // stage boundary is the same boundary in either unit.
+    let allocations = timings.allocations;
+    if allocations.iter().any(|count| *count != 0) {
+        eprintln!();
+        eprintln!("{:<12} {:>8}", "allocations", "");
+        let names = ["preprocess", "parse", "passes", "back end"];
+        for (name, count) in names.iter().zip(allocations) {
+            eprintln!("{name:<12} {count:>8}");
+        }
+        // The passes' own rows, in the same order as their times above: the pass that allocates most
+        // is not always the pass that takes longest, and the difference is the interesting one.
+        let per_pass = timings.passes.allocations();
+        for ((name, _), count) in timings.passes.rows().zip(per_pass) {
+            eprintln!("  {name:<10} {count:>8}");
+        }
+        eprintln!("{:<12} {:>8}", "total", allocations.iter().sum::<u64>());
+    }
 }
 
 /// What `--print-search-dirs` prints: the three searches, in the order each one searches, and the

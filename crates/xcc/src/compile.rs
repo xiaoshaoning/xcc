@@ -136,6 +136,12 @@ pub struct Timings {
     pub passes: crate::cir::pass::PassTimes,
     /// Lowering, register allocation, encoding and the object's own bytes.
     pub back_end: Duration,
+    /// **Allocations per stage**, read from the same counter the ratchet test gates on. Zero unless the
+    /// running binary installed [`crate::allocations::Counting`] - an atomic increment per allocation is
+    /// not something a normal compile should pay, so the CLI installs it behind a feature.
+    ///
+    /// `[preprocess, parse, passes, back end]`, in that order, matching the four rows above.
+    pub allocations: [u64; 4],
 }
 
 impl Timings {
@@ -255,15 +261,19 @@ impl Compile {
 
         // Phases 1 and 2, tokens, and the directives that exist so far.
         let started = Instant::now();
+        let before = crate::allocations::now();
         let mut preprocessed = self.preprocess(name, source)?;
         self.timings.preprocess += started.elapsed();
+        self.timings.allocations[0] += crate::allocations::now() - before;
         let sources = preprocessed.files.clone();
         diagnostics.extend(preprocessed.diagnostics.clone());
 
         // Declarations and their types: the first slice of M3.
         let started = Instant::now();
+        let before = crate::allocations::now();
         let parsed = crate::parse::parse(&mut preprocessed, &self.options.budgets);
         self.timings.parse += started.elapsed();
+        self.timings.allocations[1] += crate::allocations::now() - before;
         let failed = parsed.diagnostics.iter().any(Diagnostic::is_error);
         diagnostics.extend(parsed.diagnostics);
         if failed {
@@ -279,6 +289,7 @@ impl Compile {
         let mut module = parsed.module;
         // **The passes time themselves**, so this stage's report is their sum and each one's share
         // arrives with it: two facts from one instrument rather than a second clock around each call.
+        let before = crate::allocations::now();
         let failed = match crate::cir::pass::optimise(&mut module, preprocessed.names()) {
             // **Added, not assigned**: a link runs this once per unit, and every other stage sums
             // its units - so a link that assigned here would print the last unit's passes beside
@@ -289,6 +300,7 @@ impl Compile {
             }
             Err((function, broken)) => Some((function, broken)),
         };
+        self.timings.allocations[2] += crate::allocations::now() - before;
         if let Some((function, broken)) = failed {
             diagnostics.push(
                 // Neither layer is named: `optimise` verifies the front end's `cir` before its first
@@ -518,6 +530,7 @@ impl Compile {
         // whose symbols then "did not exist" at link time. There is one path, and it handles both.
         let explained;
         let started = Instant::now();
+        let before = crate::allocations::now();
         let object = match crate::back::object(&module, preprocessed.names(), explain, opt_level) {
             Ok(lowered) => {
                 explained = explain.then(|| crate::explain::render(&lowered.explained, &sources));
@@ -544,6 +557,7 @@ impl Compile {
             }
         };
         self.timings.back_end += started.elapsed();
+        self.timings.allocations[3] += crate::allocations::now() - before;
         let items = truncate_diagnostics(diagnostics, &self.options);
         let dependencies = dependencies(sources.iter().map(|file| file.name().to_owned()));
         Ok(Outcome {

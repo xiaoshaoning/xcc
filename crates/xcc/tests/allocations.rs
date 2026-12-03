@@ -26,20 +26,17 @@
 //! under which nobody may quietly hide a new per-instruction allocation.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xcc::{Compile, Options};
 
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-
-/// Forwards everything to the system allocator and counts. The count is `Relaxed` because nothing
-/// reads it concurrently: the compile happens on this thread between two `load`s.
+/// Forwards everything to the system allocator and **counts through the library's counter**, which is
+/// the same one `--time-report`'s allocation rows read: the gate and the measurement must not disagree.
 struct Counting;
 
 // SAFETY: every method forwards to `System` unchanged; the only addition is a counter.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        xcc::allocations::record();
         unsafe { System.alloc(layout) }
     }
 
@@ -48,7 +45,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        xcc::allocations::record();
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 
@@ -63,9 +60,9 @@ static ALLOCATOR: Counting = Counting;
 const SOURCE: &str = "int main(void) { int a = 1; return a; }\n";
 
 /// Six hundred and two measured; the ceiling is what a doubling would break.
-const MOST_TO_PREPROCESS: usize = 600;
+const MOST_TO_PREPROCESS: u64 = 600;
 /// Eight hundred and thirty-six measured.
-const MOST_TO_COMPILE: usize = 1_100;
+const MOST_TO_COMPILE: u64 = 1_100;
 
 /// A function with **many blocks**: an if-chain of thirty arms, each with its own block, so a
 /// per-block collection costs what it costs in real code. The three-line program above has two
@@ -115,7 +112,7 @@ int main(void) { return f(1, 2, 3); }
 /// **not** a guard on the per-block shape it was written for - thirteen allocations would disappear
 /// inside that headroom. The comment on the assertion says so: a gate must not name a cost it cannot
 /// see.
-const MOST_FOR_MANY_BLOCKS: usize = 12_500;
+const MOST_FOR_MANY_BLOCKS: u64 = 12_500;
 
 /// **One test, not three.** The counting allocator sees every thread, and `cargo test` runs test
 /// functions in parallel - so two of them measure each other, and the first version of this file
@@ -124,11 +121,11 @@ const MOST_FOR_MANY_BLOCKS: usize = 12_500;
 #[test]
 fn the_allocation_ratchet() {
     // 1. The preprocessor alone, on a compiler of its own.
-    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    let before = xcc::allocations::now();
     Compile::new(Options::default())
         .preprocess("t.c", SOURCE)
         .expect("it preprocesses");
-    let preprocessed = ALLOCATIONS.load(Ordering::Relaxed) - before;
+    let preprocessed = xcc::allocations::now() - before;
     assert!(
         preprocessed <= MOST_TO_PREPROCESS,
         "preprocessing a three-line program allocated {preprocessed} times, past {MOST_TO_PREPROCESS}:          something now allocates per token or per line"
@@ -136,11 +133,11 @@ fn the_allocation_ratchet() {
 
     // 2. The whole pipeline on the same source, so it **contains** the 306 above - `compile`
     //    preprocesses first. A fix to the front end moves both numbers, which is why both are pinned.
-    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    let before = xcc::allocations::now();
     Compile::new(Options::default())
         .compile("t.c", SOURCE)
         .expect("it compiles");
-    let compiled = ALLOCATIONS.load(Ordering::Relaxed) - before;
+    let compiled = xcc::allocations::now() - before;
     assert!(
         compiled <= MOST_TO_COMPILE,
         "compiling a three-line program allocated {compiled} times, past {MOST_TO_COMPILE}:          something now allocates per instruction"
@@ -148,11 +145,11 @@ fn the_allocation_ratchet() {
 
     // 3. **A function with thirty blocks**, which is the shape `M171` found the allocations in: the
     //    three-line program has two blocks, so it cannot see a per-block collection at all.
-    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    let before = xcc::allocations::now();
     Compile::new(Options::default())
         .compile("many.c", MANY_BLOCKS)
         .expect("it compiles");
-    let many = ALLOCATIONS.load(Ordering::Relaxed) - before;
+    let many = xcc::allocations::now() - before;
     assert!(
         many <= MOST_FOR_MANY_BLOCKS,
         // **The message says what this ceiling can catch, and it is not the shape `M172` refuted.** A

@@ -32,6 +32,11 @@
 
 // One module still has items nothing calls; see the allow below it.
 
+/// **The allocation counter**: the one performance number here that is a property of this code rather
+/// than of the machine. The counter is safe code and lives here; a final crate installs a `GlobalAlloc`
+/// that calls [`allocations::record`] - `tests/allocations.rs` gates on it, and the CLI reports it
+/// behind its `allocation-count` feature.
+pub mod allocations;
 mod back;
 mod cir;
 mod compile;

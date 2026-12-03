@@ -786,6 +786,47 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M190 - 2026-12-01 - the counter moved into the library, and the split arrived with it
+
+`M189` named the instrument the next measurement needed: the counting allocator lived in a *test* while
+the stages lived in the *library*, so the 111 allocations per statement could be attributed to "a compile"
+and no further. This milestone moved the counter and printed the split.
+
+**The shape is forced by two constraints, and both are worth knowing.** A `#[global_allocator]` must be
+declared by the final crate, so a library cannot install one; and the library **denies `unsafe`**
+(`#![deny(unsafe_code)]`), while `GlobalAlloc` is an unsafe trait. So the library owns the **counter** - four
+safe functions - and each crate that wants to measure owns a twenty-line wrapper that forwards to `System`
+and calls [`xcc::allocations::record`]. `tests/allocations.rs` was switched onto it, which deleted its
+private copy of the same counter: the gate and the measurement now count one thing, which is the whole
+reason to move it.
+
+**The CLI installs the wrapper behind `--features allocation-count`**, because an atomic increment per
+allocation is not free: with it on, `sqlite3.c` compiles in **22 160 ms** instead of 4 114. The report's
+times under that feature are therefore not comparable with any other measurement in this file - the counter
+is the measurement, and everything else in that run is slowed by it. Without the feature the report prints
+no allocation block at all, because a column of zeroes is a warning a reader stops seeing.
+
+**The split**, `sqlite3.c`, `--opt-level=2`:
+
+```text
+allocations
+  preprocess  1 706 608    parse  1 585 955    passes  9 690 734    back end  5 182 424
+  passes' own:
+  unused         46 468    prune  1 361 713    mem2reg 2 738 071
+  truth       1 171 665    fold   1 023 352    dce     2 040 388
+```
+
+which reproduces `M171`'s stage split (preprocess 9%, parse 9%, passes 53%, back end 29%) from one
+implementation instead of a second instrument - and adds what `M171` could not show, that **no pass
+dominates**: every one of the six allocates between 46 000 and 2 700 000 times, and the sum of the six rows
+is about 1.3 million short of the passes' total, which is the verifier that runs after each of them.
+
+**So the next question is sharper and smaller**: 1 050 allocations per function inside `mem2reg` alone
+(2 738 071 over 2 606 functions), and about 780 in `dce`. Neither is "a few per-value collections that could
+be reserved once" - reserving a `HashMap` saves its growth steps, single digits per function - so the cost
+is per *value* or per *block* in one of those passes, and finding which needs the same treatment one level
+down: a count per collection, or an experiment that removes one.
+
 ### M189 - 2026-12-01 - the back end is 42% of the compile, and the cost is per value
 
 `v0.1.22` is tagged. The next target was chosen by size rather than by a list: `--time-report` on
