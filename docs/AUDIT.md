@@ -786,12 +786,13 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
-### M188 - 2026-12-01 - the reordering that would have rescued nothing
+### M188 - 2026-12-01 - the measurement that closed a question whose premise was wrong
 
-`M187` closed with one question inside `mem2reg`'s 26%: `prune` deletes unreachable blocks *after*
-`mem2reg` runs, so a load in a block nothing can reach still vetoes the slot that feeds it, and
-`int x; if (0) use(x); x = 1;` is indeterminate only in the arm that cannot run. If that share were large,
-running `prune` first would promote more slots for free.
+`M187` left a question inside `mem2reg`'s 26%: if a load in a block nothing can reach still vetoed the slot
+that feeds it, pruning first would promote more slots for free. **The premise was wrong** - `prune` already
+runs first, and empties the dead blocks before `mem2reg` sees them - so the honest question was whether any
+give-up site still sits in a block the entry cannot reach. That is measurable, and it was measured before
+the premise was read, which is the only reason the two disagree in this record rather than in the code.
 
 **It is zero.** The instrument threaded the giving-up block out of `plan_slot` - the block of the load that
 had no value on its path, or the target of the phi edge that had none - and counted how many of those
@@ -802,8 +803,9 @@ The number is exact rather than a lower bound, and that matters: the instrument 
 the dominator walk hits, and **one veto is enough to refuse the whole slot**, so the slots a reordering
 could rescue are a subset of those whose first veto is dead code - and that set is empty.
 
-So `mem2reg`'s 26% is C code that really does read a local that may not have been written. There is nothing
-to reorder, and the question is closed rather than deferred.
+So `mem2reg`'s 26% is C code that really does read a local that may not have been written. The ordering was
+already right - `prune` runs first and is why the dead sites are gone - and the question is closed rather
+than deferred, with the reason now in the code's own doc rather than in a guess about it.
 
 **And a near-miss worth recording.** The first attempt to wire this instrument used `String::replace` on a
 line that was no longer there - the census had been removed by `M187`'s review - so the file compiled
@@ -850,11 +852,12 @@ could have promoted. What the table says instead is where memory traffic actuall
 951 address-taken slots in sqlite (6.4%), which is escape analysis or nothing, and 3 851 indeterminate
 ones, which is not optimisable without inventing values.
 
-**One measurement is worth taking next, and it is in that 26%**: `prune` removes unreachable blocks *after*
-`mem2reg`, so a load in a block nothing can reach still vetoes the slot that feeds it. `int x; if (0) use(x);
-x = 1;` is indeterminate in the dead arm only. Whether that is a real share of the 3 851 is measurable -
-count the refused slots whose defeating load sits in a block unreachable from entry - and it is the one
-question here that has an answer other than "the code is right".
+**One question was written here and it was wrong**, so it is kept rather than deleted: the entry said
+`prune` removes unreachable blocks *after* `mem2reg`, so a load in a block nothing can reach would still
+veto the slot that feeds it. `prune` runs **before** `mem2reg` - it is the first pass in the loop - and its
+own doc says why: "it runs before the others because it makes their questions well-posed". The premise was
+asserted about this compiler's own pipeline without reading it, which is the failure this file keeps
+recording. The question was measured anyway (`M188`) and the answer is below.
 
 ### M186 - 2026-12-01 - the inliner that was built, measured, and did not pay
 
