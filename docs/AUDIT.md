@@ -786,6 +786,37 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M187 - 2026-12-01 - `mem2reg` refuses for a reason, and the reason is in the code
+
+`M186` ended with a named question: *why does `mem2reg` decline a copied parameter slot?* The suspicion was
+that the pass had a blind spot, and that it was the same blind spot as `M184`'s interval model - the thing
+capping every optimisation that creates values.
+
+**Instead of chasing the inlined case, the pass's refusals were counted** - over the corpus, over
+`sqlite3.c`, by reason, with a temporary instrument on the three places `plan_slot` can give up:
+
+| | slots | promoted | address escapes | a load before any store | pun | no store or load |
+|---|---|---|---|---|---|---|
+| `sqlite3.c` | 14 794 | **9 779** (66%) | 951 (6.4%) | **3 851** (26%) | 5 | 15 |
+| corpus (466 programs) | 822 | **665** (81%) | 97 (12%) | 5 | 24 | 4 |
+
+**Every slot is accounted for**, and the largest bucket is not a blind spot: it is the pass's
+`values.last().copied()?`, whose comment says what it means - *"a load with no value on this path is C's
+indeterminate value, and this pass does not guess: no plan, and the slot stays memory."* A slot read before
+it is written on some path is undefined C, so promoting it would invent a value. That is a decision, not an
+oversight, and it is stated where it is made.
+
+So the copied-parameter suspicion is **not supported**: nothing in this table says the pass drops slots it
+could have promoted. What the table says instead is where memory traffic actually remains in real code -
+951 address-taken slots in sqlite (6.4%), which is escape analysis or nothing, and 3 851 indeterminate
+ones, which is not optimisable without inventing values.
+
+**One measurement is worth taking next, and it is in that 26%**: `prune` removes unreachable blocks *after*
+`mem2reg`, so a load in a block nothing can reach still vetoes the slot that feeds it. `int x; if (0) use(x);
+x = 1;` is indeterminate in the dead arm only. Whether that is a real share of the 3 851 is measurable -
+count the refused slots whose defeating load sits in a block unreachable from entry - and it is the one
+question here that has an answer other than "the code is right".
+
 ### M186 - 2026-12-01 - the inliner that was built, measured, and did not pay
 
 The checklist's remaining items - SCCP, GVN, DCE, LICM, strength reduction, self-tail-calls - had been
