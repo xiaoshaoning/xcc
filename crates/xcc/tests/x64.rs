@@ -944,14 +944,15 @@ fn the_readme_quotes_the_ratchet() {
 /// 80 336 when the check was written; the ceiling was 2% above that, which is where a pass that
 /// started emitting something extra would land, and **it had drifted 15% above the measurement**
 /// (81 950 against 69 680 on `M183`), so growth of up to a thousand bytes went unnoticed. `M183`'s
-/// register-pool fix took the corpus *down* 3.5%, from 72 220, and the ceiling came down with it.
+/// register-pool fix took the corpus *down* 3.5%, from 72 220, and the ceiling came down with it;
+/// `M185`'s 32-bit encodings took another 384 bytes to 69 296.
 ///
 /// It is *not* a ratio against `clang`. The first version of this check was, and CI failed on it
 /// while every byte this compiler wrote was identical: the runner's `clang` is a different build
 /// from the one measured here, so the denominator moved. A gate whose result depends on which other
 /// compiler happens to be installed on the machine is not a gate. The ratio is still printed, as
 /// context, and README.md's number comes from this machine's measurement rather than from a test.
-const SIZE_CEILING: usize = 70_000;
+const SIZE_CEILING: usize = 69_500;
 
 #[test]
 fn the_corpus_agrees_through_both_back_ends() {

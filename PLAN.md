@@ -1519,10 +1519,19 @@ differential corpus (stdout and exit status must match `clang` at both Cranelift
       `Canonical` moves an integer and panics on an XMM register ("a floating-point value read as an
       integer"), so floats need a `movsd` copy op - and the frame still reserves the slots, so a real fix
       also deletes `param_offsets`/`frame_bytes` bookkeeping once nothing addresses it.
-- [ ] **9. A peephole in the encoder.** `mov dst, src` where both are already the same register;
-      `lea 0(%reg)` as a plain `mov`; and **the zero-extension after a 32-bit operation when the consumer
-      only reads 32 bits** - three of the `mov %r9d,%r9d` in the `mix` loop are of that kind, because the
-      machine value is 64 bits and only the type table knows the C value is 32.
+- [x] **9. A peephole in the encoder.** **Closed by measurement, not by building it (`M185`).** The
+      item claimed "three of the `mov %r9d,%r9d` in the `mix` loop are [a dead extension], because the
+      machine value is 64 bits and only the type table knows the C value is 32" - and that was wrong in
+      the way that matters: the moves were repairing a register that a **64-bit encoding** had dirtied,
+      so the fix was to encode 32-bit operations in 32 bits (`prefix_for`), not to delete the moves.
+      Measured with that done: `mix` 34 -> 29 instructions, loop body 19 -> 13, corpus `.text`
+      69 680 -> 69 296 bytes, benchmark median 230 -> 170 ms.
+      What is left of the item was then counted rather than assumed: over the 446 corpus objects
+      `lea 0(%reg)` does **not occur at all**, a same-register 64-bit `mov` occurs **9** times, and over
+      `sqlite3.c` **all three are zero** - so `mov_reg` already skips the case and the `lea` one has no
+      demand. The 35 remaining same-register 32-bit moves are `Canonical` narrowings (a 64-bit bitfield
+      extraction, then the field's type), whose redundancy needs a range fact this compiler does not
+      have; building that analysis for 35 instructions in 446 small programs is not worth it.
 - [x] **9a. Immediates for shifts and multiplies.** Done (`2026-12-01`). `x >> 13` used to cost
       `mov $0xd,%r8d` + `mov %r8,%rcx` + `shr %cl` and is one `shr $0xd,%r8`; `x * 1664525` used to cost
       `mov $0x19660d,%r9d` + `imul %r10,%r9` and is one `imul $0x19660d,%r10,%r9` (the three-operand

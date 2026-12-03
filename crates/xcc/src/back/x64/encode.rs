@@ -919,7 +919,7 @@ impl Encoder<'_> {
                 if multiply_immediate_fits(value, size) {
                     let source = self.read(left);
                     let target = self.destination(dst);
-                    self.prefix_w(target, source);
+                    self.prefix_for(size, target, source);
                     if i8::try_from(value as i32).is_ok() {
                         self.byte(0x6B); // imul r, r/m, imm8
                         self.modrm(3, target.0, source);
@@ -929,7 +929,11 @@ impl Encoder<'_> {
                         self.modrm(3, target.0, source);
                         self.bytes(&(value as u32).to_le_bytes());
                     }
-                    self.canonicalise(target, size, signed);
+                    if !Self::write_canonicalises(size, signed) {
+                        // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
+                        // signed one needs the move, because its canonical form is sign-extended.
+                        self.canonicalise(target, size, signed);
+                    }
                     self.write(dst, target);
                     self.release();
                     return;
@@ -943,11 +947,15 @@ impl Encoder<'_> {
                 let target = self.destination(dst);
                 self.mov_imm(target, value);
                 let source = self.read(left);
-                self.prefix_w(target, source);
+                self.prefix_for(size, target, source);
                 self.byte(0x0F);
                 self.byte(0xAF); // imul r, r/m
                 self.modrm(3, target.0, source);
-                self.canonicalise(target, size, signed);
+                // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
+                // signed one needs the move, because its canonical form is sign-extended.
+                if !Self::write_canonicalises(size, signed) {
+                    self.canonicalise(target, size, signed);
+                }
                 self.write(dst, target);
                 self.release();
                 return;
@@ -983,7 +991,7 @@ impl Encoder<'_> {
         match op {
             BinOp::Mul => {
                 // imul puts one operand in the register field: `imul accumulator, operand`.
-                self.prefix_w(accumulator, operand);
+                self.prefix_for(size, accumulator, operand);
                 self.bytes(&[0x0F, 0xAF]);
                 self.modrm(3, accumulator.0, operand);
             }
@@ -997,12 +1005,16 @@ impl Encoder<'_> {
                     unreachable => unreachable!("{unreachable:?} is not a binary operation"),
                 };
                 // `op accumulator, operand`: the accumulator is the r/m side.
-                self.prefix_w(operand, accumulator);
+                self.prefix_for(size, operand, accumulator);
                 self.byte(opcode);
                 self.modrm(3, operand.0, accumulator);
             }
         }
-        self.canonicalise(target, size, signed);
+        // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
+        // signed one needs the move, because its canonical form is sign-extended.
+        if !Self::write_canonicalises(size, signed) {
+            self.canonicalise(target, size, signed);
+        }
         self.write(dst, target);
         self.release();
     }
@@ -1039,7 +1051,7 @@ impl Encoder<'_> {
             if target != source {
                 self.mov_reg(target, source);
             }
-            self.prefix_w(Reg(0), target);
+            self.prefix_for(size, Reg(0), target);
             if count == 1 {
                 self.byte(0xD1);
                 self.modrm(3, digit, target);
@@ -1048,7 +1060,11 @@ impl Encoder<'_> {
                 self.modrm(3, digit, target);
                 self.byte(count as u8);
             }
-            self.canonicalise(target, size, signed);
+            // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
+            // signed one needs the move, because its canonical form is sign-extended.
+            if !Self::write_canonicalises(size, signed) {
+                self.canonicalise(target, size, signed);
+            }
             self.write(dst, target);
             self.release();
             return;
@@ -1070,7 +1086,7 @@ impl Encoder<'_> {
             self.mov_reg(scratch, source);
             scratch
         };
-        self.prefix_w(Reg(0), target);
+        self.prefix_for(size, Reg(0), target);
         self.byte(0xD3);
         let extension = match (left_shift, arithmetic) {
             (true, _) => 4,      // shl
@@ -1078,7 +1094,11 @@ impl Encoder<'_> {
             (false, false) => 5, // shr
         };
         self.modrm(3, extension, target);
-        self.canonicalise(target, size, signed);
+        // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
+        // signed one needs the move, because its canonical form is sign-extended.
+        if !Self::write_canonicalises(size, signed) {
+            self.canonicalise(target, size, signed);
+        }
         self.write(dst, target);
         self.release();
     }
@@ -1120,10 +1140,14 @@ impl Encoder<'_> {
             self.mov_reg(target, source);
             target
         };
-        self.prefix_w(Reg(0), target);
+        self.prefix_for(size, Reg(0), target);
         self.byte(0xF7);
         self.modrm(3, if negate { 3 } else { 2 }, target);
-        self.canonicalise(target, size, signed);
+        // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
+        // signed one needs the move, because its canonical form is sign-extended.
+        if !Self::write_canonicalises(size, signed) {
+            self.canonicalise(target, size, signed);
+        }
         self.write(dst, target);
         self.release();
     }
@@ -1220,7 +1244,11 @@ impl Encoder<'_> {
             if target != left {
                 self.mov_reg(target, left);
             }
-            self.canonicalise(target, size, signed);
+            // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
+            // signed one needs the move, because its canonical form is sign-extended.
+            if !Self::write_canonicalises(size, signed) {
+                self.canonicalise(target, size, signed);
+            }
             self.write(dst, target);
             self.release();
             return;
@@ -1228,7 +1256,7 @@ impl Encoder<'_> {
         if target != left {
             self.mov_reg(target, left);
         }
-        self.prefix_w(Reg(0), target);
+        self.prefix_for(size, Reg(0), target);
         if let Ok(small) = i8::try_from(value as i64) {
             self.byte(0x83);
             self.modrm(3, extension, target);
@@ -1238,7 +1266,11 @@ impl Encoder<'_> {
             self.modrm(3, extension, target);
             self.bytes(&(value as i32).to_le_bytes());
         }
-        self.canonicalise(target, size, signed);
+        // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
+        // signed one needs the move, because its canonical form is sign-extended.
+        if !Self::write_canonicalises(size, signed) {
+            self.canonicalise(target, size, signed);
+        }
         self.write(dst, target);
         self.release();
     }
@@ -2351,6 +2383,34 @@ impl Encoder<'_> {
     /// uses `base`. The high bits of an extended register are the only other thing in it.
     fn prefix_w(&mut self, reg: Reg, base: Reg) {
         self.byte(0x48 | ((reg.0 >> 3) << 2) | (base.0 >> 3));
+    }
+
+    /// The prefix for an operation of this width: `REX.W` for a 64-bit one, and none for a 32-bit one.
+    ///
+    /// **A 32-bit operation written with the 64-bit form is not merely a wasted byte.** It leaves bits
+    /// 32-63 of the result alone, so every one of these operations used to be followed by a
+    /// `mov %eax,%eax` from `canonicalise` to clean the upper half - and the operation itself carries a
+    /// `REX.W`. `mix`'s loop body paid six of those moves per iteration, and the arithmetic was
+    /// 64-bit in the bytes while the operation said `size: 4` (`M185`). A 32-bit write clears bits
+    /// 32-63 by itself, which *is* the zero extension.
+    ///
+    /// Narrower than four bytes is deliberately not handled here: a 16-bit or 8-bit operation leaves
+    /// the rest of the register alone, so it needs its `canonicalise` and there is nothing to gain.
+    fn prefix_for(&mut self, size: u8, reg: Reg, base: Reg) {
+        if size == 4 {
+            self.prefix(reg, base);
+        } else {
+            self.prefix_w(reg, base);
+        }
+    }
+
+    /// Whether writing this width leaves the register holding the value's canonical 64-bit form, so the
+    /// zero extension that follows does not have to happen.
+    ///
+    /// Only the unsigned 32-bit case: the write clears the upper half, which is the zero extension. A
+    /// *signed* 32-bit value's canonical form is sign-extended, which a 32-bit write does not produce.
+    fn write_canonicalises(size: u8, signed: bool) -> bool {
+        size == 4 && !signed
     }
 
     /// The same for a 32-bit operation, which needs a prefix only to name an extended register.

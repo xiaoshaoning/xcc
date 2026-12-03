@@ -1043,6 +1043,73 @@ mod tests {
         );
     }
 
+    /// **A 32-bit operation is encoded as a 32-bit operation**, and that is what makes the zero
+    /// extension after it unnecessary: a write to a 32-bit register clears bits 32-63 by itself, so
+    /// `canonicalise` has nothing left to do. It used to be the opposite - `add` with `REX.W`, then
+    /// `mov %eax,%eax` to clean the upper half - six such moves in `mix`'s loop body alone (`M185`).
+    ///
+    /// Asserted on the bytes, because that is where the defect was: the operation said `size: 4` and
+    /// the encoding said 64 bits, which no listing shows.
+    #[test]
+    fn a_thirty_two_bit_operation_is_encoded_in_thirty_two_bits() {
+        let block = MachineBlock {
+            ops: vec![Op::Binary {
+                dst: VReg(1),
+                op: BinOp::Add,
+                left: VReg(0),
+                right: Operand::Immediate(1),
+                size: 4,
+                signed: false,
+            }],
+            spans: vec![Span::default()],
+            term: BlockTerm::Return(Some(VReg(1))),
+        };
+        let func = MachineFunction {
+            name: "f".to_owned(),
+            external: true,
+            frame_bytes: 0,
+            outgoing_slots: 0,
+            classes: vec![Class::Integer, Class::Integer],
+            returned: vec![VReg(1)],
+            param_count: 1,
+            makes_call: false,
+            variadic: false,
+            dynamic_stack: false,
+            blocks: vec![block],
+        };
+        let encoded = encode::function(&func, &regalloc::allocate(&func));
+        // `REX.W` before the `81`/`83` group, or before a register-to-register add, is the defect.
+        assert!(
+            !encoded
+                .code
+                .windows(2)
+                .any(|pair| pair[0] == 0x48 && matches!(pair[1], 0x81 | 0x83 | 0x01 | 0x89)),
+            "a 32-bit operation was encoded as 64-bit: {:02x?}",
+            encoded.code
+        );
+        // And no `mov %eax,%eax`: `89 /r` with the register field equal to the r/m field and **no
+        // `REX.W`** - the prefix is the whole difference between `mov %eax,%eax` (the zero extension
+        // this removes) and `mov %r8,%rax` (an ordinary 64-bit move, which stays). Scanning bytes
+        // without the prefix flags the second as the first, which is what the first version of this
+        // assertion did.
+        let mut rex_w = false;
+        for index in 0..encoded.code.len().saturating_sub(1) {
+            let byte = encoded.code[index];
+            if (0x40..=0x4F).contains(&byte) {
+                rex_w = byte & 0x08 != 0;
+                continue;
+            }
+            let modrm = encoded.code[index + 1];
+            if byte == 0x89 && modrm >= 0xC0 && (modrm & 7) == ((modrm >> 3) & 7) && !rex_w {
+                panic!(
+                    "a same-register 32-bit move survived at {index}: {:02x?}",
+                    encoded.code
+                );
+            }
+            rex_w = false;
+        }
+    }
+
     /// **The listing shows the block boundaries**, because that is what a reader needs when a value is
     /// wrong: the operations of a block, where the block starts, and which edge leaves it. One block with
     /// two operations contributes four lines - a header, the operations, and the terminator - and the

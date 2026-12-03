@@ -786,6 +786,51 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M185 - 2026-12-01 - the arithmetic was 64-bit in the bytes and 32-bit in the operation
+
+The plan's last unbuilt item said "the zero-extension count", with a note that it needed a measurement
+before any code. The measurement said the item was the opposite of what it sounded like.
+
+**What it counted.** 56 same-register 32-bit moves across 447 corpus objects, 43 of them in two bitfield
+files, and **six in `mix`'s loop body** - a move per operation, in a loop that runs forty million times.
+
+**Why they were there.** They are not dead code and not a `Canonical` policy: `--explain` shows **one**
+`Canonical` in that body while the disassembly has **six** `mov %ebx,%ebx`. Every arithmetic site called
+`prefix_w`, so a `size: 4` operation was encoded with `REX.W` - `48 83 c3`, `48 31 f3`, `48 c1 ee` - which
+leaves bits 32-63 of the result alone, and `canonicalise` then cleaned them with a move. The operation
+said 32 bits and the bytes said 64. So the item was not "delete the extensions" but **"encode 32-bit
+operations as 32-bit operations"**: a 32-bit write clears bits 32-63 by itself, which *is* the zero
+extension.
+
+**The change.** `prefix_for(size, ...)` beside `prefix_w`, used by `binary` (all four paths, including
+both `imul` forms), `shift` (both), `unary` and `binary_immediate`; and `write_canonicalises(size, signed)`
+- true only for unsigned 32-bit - which skips the now-pointless `canonicalise`. A **signed** 32-bit value
+keeps its `movslq`: its canonical form is sign-extended, which a 32-bit write does not produce.
+Narrower-than-four widths are deliberately untouched: a 16-bit or 8-bit write leaves the rest of the
+register alone, so it still needs its extension and there is nothing to gain.
+
+**Measured**, and all of it deterministic except the last row:
+
+| | before | after |
+|---|---|---|
+| `mix`, whole function | 34 | **29** |
+| `mix`, loop body | 19 | **13** |
+| corpus `.text`, 446 programs | 69 680 B | **69 296 B** |
+| corpus against `clang -O2` | 3.010x | **2.995x** |
+| microbench, three runs | 274 / 220 / 230 ms | **234 / 170 / 167 ms** |
+
+**Two things the change itself taught.** The first version missed the `imul $imm` site - the one path
+whose `canonicalise` the change had just removed - so a 32-bit multiply's result went into a loop with a
+dirty upper half; the byte-level test below caught it, not the C answers, which happened to agree. And
+that test's first version flagged `4c 89 c0` (`mov %r8,%rax`) as a same-register 32-bit move, because it
+scanned `89 /r` without looking at the `REX.W` immediately before it: a prefix-blind check is the same
+class of mistake as the one being fixed.
+
+**The gate.** `a_thirty_two_bit_operation_is_encoded_in_thirty_two_bits` asserts on the bytes, because
+that is where the defect lived: no `REX.W` before the `81`/`83`/`01`/`89` group, and no
+`mov %eax,%eax` under a REX-aware scan. Mutation-checked: restoring the unconditional `prefix_w` fails it
+with `48 83 c0 01, 89 c0`. The corpus ceiling came down with the corpus, 70 000 to 69 500.
+
 ### M184 - 2026-12-01 - the interval model cannot draw a loop, and the listing could not show it
 
 `M183` ended with the wrong value unexplained and the next instrument named: a block-by-block print of
