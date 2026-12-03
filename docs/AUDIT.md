@@ -808,12 +808,29 @@ allocations for a three-statement function is a lot and every compile pays it."*
 | 1 function, 0 statements | 914 | 321 | 593 |
 | + 200 statements of `x = x + a * i` | 23 573 | 1 350 | 22 223 |
 | + 200 statements of `x = x;` | 7 229 | 747 | 6 482 |
+| 10 empty functions | 2 326 | - | - |
 | 200 empty functions | 35 455 | - | - |
 
-Which gives **about 174 allocations per function** and, at the slope that matters, **about 20 per CIR
-value**: a three-operator assignment costs 113, a bare copy costs 32, and preprocessing accounts for only
-five of either. So the number to attack is not "per statement" - it is per *value*, and a value is the
-thing every stage mints and every pass walks.
+Which gives **about 174 allocations per function** - `(35 455 - 2 326) / 190`, the 190 being the functions
+between those two rows - and about **111 per statement** once preprocessing (5 of it) is subtracted.
+
+**A per-value coefficient was written here and withdrawn.** This paragraph first said "about 20 per CIR
+value", and 20 was 113 divided by *five and a half values per statement* - a number assumed, not counted. The
+values were then counted with `--explain`, and two more shapes were measured, which is what made the claim
+fall apart:
+
+| 200 statements of | CIR values per statement | allocations per statement |
+|---|---|---|
+| `x = a;` | 0 | 33.3 |
+| `x = x + a;` | 1 | 77.0 |
+| `x = x + a * 7;` | 3 | 111.3 |
+
+The increments are **43.7 per value and then 17.2 per value**: no single coefficient fits, so "allocations
+per value" is not an established unit - the cost tracks something between the number of values and the
+number of operators, and this measurement cannot separate them. That is not a small correction: it is the
+reason the next instrument is the stage split rather than a fix. (Note too that `x = a;` costs 33.3 per
+statement while producing *no* values at all, so a third of the cost is front-end work on statements the
+optimiser then deletes.)
 
 **What was not measured, and why that is the next instrument.** The split above stops at the public API:
 `preprocess` and `compile`, with parse, the passes and the back end inside the second. Attributing the 20
@@ -823,9 +840,10 @@ shape is: the library exports the counter, and the CLI and the test each install
 two installers - with the CLI's installation behind a flag, because the counter's own cost is an atomic
 increment on every allocation and 18 million of those is not something a normal compile should pay.
 
-That is the next measurement, and it is worth doing before any fix: twenty allocations per value is either
-a handful of per-value collections that could be reserved once, or something that allocates per *use* of a
-value - and those two have different fixes.
+That is the next measurement, and it is worth doing before any fix: with the per-value coefficient
+withdrawn, what remains is a cost that grows by 34 to 44 allocations per operator and a third of it spent on
+statements that produce no values at all - two different problems, and the stage split is what tells them
+apart.
 
 ### M188 - 2026-12-01 - the measurement that closed a question whose premise was wrong
 
