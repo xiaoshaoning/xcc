@@ -793,14 +793,25 @@ that the pass had a blind spot, and that it was the same blind spot as `M184`'s 
 capping every optimisation that creates values.
 
 **Instead of chasing the inlined case, the pass's refusals were counted** - over the corpus, over
-`sqlite3.c`, by reason, with a temporary instrument on the three places `plan_slot` can give up:
+`sqlite3.c`, with a temporary instrument on the two early returns of `plan_slot` and on the plans it builds
+but cannot use:
 
-| | slots | promoted | address escapes | a load before any store | pun | no store or load |
-|---|---|---|---|---|---|---|
-| `sqlite3.c` | 14 794 | **9 779** (66%) | 951 (6.4%) | **3 851** (26%) | 5 | 15 |
-| corpus (466 programs) | 822 | **665** (81%) | 97 (12%) | 5 | 24 | 4 |
+| | slots | promoted | address escapes | a load before any store | pun | no store or load | nothing to replace |
+|---|---|---|---|---|---|---|---|
+| `sqlite3.c` | 14 794 | **9 779** (66%) | 951 (6.4%) | **3 851** (26%) | 5 | 15 | 193 |
+| corpus (466 programs) | 822 | **665** (81%) | 97 (12%) | **27** | 24 | 4 | 5 |
 
-**Every slot is accounted for**, and the largest bucket is not a blind spot: it is the pass's
+The two rows sum to their totals exactly, which is what "accounted for" means - the first version of this
+table left the "nothing to replace" column out and put the corpus's 5 in the indeterminate column, so the
+row was a different bucket's number in the wrong place and did not add up.
+
+**The indeterminate counts are derived, not counted**: the instrument tallied the other five buckets, and
+a slot refused for having no value on some path shows up as the remainder - which is only equal to that
+bucket because `plan_slot` has exactly one other way to give up, the two `values.last().copied()?` sites
+that mean the same thing (a load, or a phi edge, with nothing on the path). Stated because a remainder is
+not a measurement unless the arithmetic that produced it is.
+
+The largest bucket is not a blind spot: it is the pass's
 `values.last().copied()?`, whose comment says what it means - *"a load with no value on this path is C's
 indeterminate value, and this pass does not guess: no plan, and the slot stays memory."* A slot read before
 it is written on some path is undefined C, so promoting it would invent a value. That is a decision, not an
