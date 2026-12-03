@@ -929,11 +929,7 @@ impl Encoder<'_> {
                         self.modrm(3, target.0, source);
                         self.bytes(&(value as u32).to_le_bytes());
                     }
-                    if !Self::write_canonicalises(size, signed) {
-                        // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
-                        // signed one needs the move, because its canonical form is sign-extended.
-                        self.canonicalise(target, size, signed);
-                    }
+                    self.extend_after_write(target, size, signed);
                     self.write(dst, target);
                     self.release();
                     return;
@@ -953,9 +949,7 @@ impl Encoder<'_> {
                 self.modrm(3, target.0, source);
                 // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
                 // signed one needs the move, because its canonical form is sign-extended.
-                if !Self::write_canonicalises(size, signed) {
-                    self.canonicalise(target, size, signed);
-                }
+                self.extend_after_write(target, size, signed);
                 self.write(dst, target);
                 self.release();
                 return;
@@ -1012,9 +1006,7 @@ impl Encoder<'_> {
         }
         // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
         // signed one needs the move, because its canonical form is sign-extended.
-        if !Self::write_canonicalises(size, signed) {
-            self.canonicalise(target, size, signed);
-        }
+        self.extend_after_write(target, size, signed);
         self.write(dst, target);
         self.release();
     }
@@ -1062,9 +1054,7 @@ impl Encoder<'_> {
             }
             // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
             // signed one needs the move, because its canonical form is sign-extended.
-            if !Self::write_canonicalises(size, signed) {
-                self.canonicalise(target, size, signed);
-            }
+            self.extend_after_write(target, size, signed);
             self.write(dst, target);
             self.release();
             return;
@@ -1096,9 +1086,7 @@ impl Encoder<'_> {
         self.modrm(3, extension, target);
         // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
         // signed one needs the move, because its canonical form is sign-extended.
-        if !Self::write_canonicalises(size, signed) {
-            self.canonicalise(target, size, signed);
-        }
+        self.extend_after_write(target, size, signed);
         self.write(dst, target);
         self.release();
     }
@@ -1145,9 +1133,7 @@ impl Encoder<'_> {
         self.modrm(3, if negate { 3 } else { 2 }, target);
         // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
         // signed one needs the move, because its canonical form is sign-extended.
-        if !Self::write_canonicalises(size, signed) {
-            self.canonicalise(target, size, signed);
-        }
+        self.extend_after_write(target, size, signed);
         self.write(dst, target);
         self.release();
     }
@@ -1246,9 +1232,7 @@ impl Encoder<'_> {
             }
             // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
             // signed one needs the move, because its canonical form is sign-extended.
-            if !Self::write_canonicalises(size, signed) {
-                self.canonicalise(target, size, signed);
-            }
+            self.extend_after_write(target, size, signed);
             self.write(dst, target);
             self.release();
             return;
@@ -1268,9 +1252,7 @@ impl Encoder<'_> {
         }
         // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
         // signed one needs the move, because its canonical form is sign-extended.
-        if !Self::write_canonicalises(size, signed) {
-            self.canonicalise(target, size, signed);
-        }
+        self.extend_after_write(target, size, signed);
         self.write(dst, target);
         self.release();
     }
@@ -2404,13 +2386,18 @@ impl Encoder<'_> {
         }
     }
 
-    /// Whether writing this width leaves the register holding the value's canonical 64-bit form, so the
-    /// zero extension that follows does not have to happen.
+    /// The zero extension an operation of this width leaves for its caller to do - **one place, because
+    /// eight sites asked the same question and each was repeating this paragraph**.
     ///
-    /// Only the unsigned 32-bit case: the write clears the upper half, which is the zero extension. A
-    /// *signed* 32-bit value's canonical form is sign-extended, which a 32-bit write does not produce.
-    fn write_canonicalises(size: u8, signed: bool) -> bool {
-        size == 4 && !signed
+    /// **A 32-bit write clears bits 32-63 by itself, which is the zero extension**, so an unsigned
+    /// 32-bit operation needs nothing after it: `add %ebx, …` already leaves the canonical form in the
+    /// register. A *signed* 32-bit value does need the move, because its canonical form is
+    /// sign-extended, which a 32-bit write does not produce. A narrower write leaves the rest of the
+    /// register alone and always needs it.
+    fn extend_after_write(&mut self, register: Reg, size: u8, signed: bool) {
+        if size != 4 || signed {
+            self.canonicalise(register, size, signed);
+        }
     }
 
     /// The same for a 32-bit operation, which needs a prefix only to name an extended register.

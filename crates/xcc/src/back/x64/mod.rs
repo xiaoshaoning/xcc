@@ -1092,6 +1092,12 @@ mod tests {
         // this removes) and `mov %r8,%rax` (an ordinary 64-bit move, which stays). Scanning bytes
         // without the prefix flags the second as the first, which is what the first version of this
         // assertion did.
+        //
+        // **The scan walks bytes, it does not decode instructions**, so an immediate byte between
+        // `0x40` and `0x4F` would read as a prefix and a `0xC0`-and-up byte after an `0x89` as a
+        // modrm. What makes it sound here is the function: one `add` of the constant 1, so the only
+        // immediate in the encoding is `0x01`, and the destination is a register, so no displacement
+        // follows. A general check would have to decode; this one asserts about a shape it is given.
         let mut rex_w = false;
         for index in 0..encoded.code.len().saturating_sub(1) {
             let byte = encoded.code[index];
