@@ -786,6 +786,47 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M189 - 2026-12-01 - the back end is 42% of the compile, and the cost is per value
+
+`v0.1.22` is tagged. The next target was chosen by size rather than by a list: `--time-report` on
+`sqlite3.c` says
+
+```text
+preprocess  1131  28%      passes  1039  25%      (mem2reg 376, dce 232, fold 153, truth 143, prune 122)
+parse        224   5%      back end 1719  42%      total 4114 ms
+```
+
+and the back end already had a measurement behind it that nobody had acted on: `M162` counted allocations
+instead of reaching for a profiler and found **428 per function**, ending with the sentence *"428
+allocations for a three-statement function is a lot and every compile pays it."*
+
+**The coefficients, measured by shape.** Compiling programs that differ in one dimension at a time, through
+`Compile` and the counting allocator the ratchet test already has:
+
+| shape | allocations | preprocess | elsewhere |
+|---|---|---|---|
+| 1 function, 0 statements | 914 | 321 | 593 |
+| + 200 statements of `x = x + a * i` | 23 573 | 1 350 | 22 223 |
+| + 200 statements of `x = x;` | 7 229 | 747 | 6 482 |
+| 200 empty functions | 35 455 | - | - |
+
+Which gives **about 174 allocations per function** and, at the slope that matters, **about 20 per CIR
+value**: a three-operator assignment costs 113, a bare copy costs 32, and preprocessing accounts for only
+five of either. So the number to attack is not "per statement" - it is per *value*, and a value is the
+thing every stage mints and every pass walks.
+
+**What was not measured, and why that is the next instrument.** The split above stops at the public API:
+`preprocess` and `compile`, with parse, the passes and the back end inside the second. Attributing the 20
+to a stage needs the counting allocator where the stages are - and the allocator currently lives in a *test*
+while the stages live in the library. A `#[global_allocator]` has to be declared by the final crate, so the
+shape is: the library exports the counter, and the CLI and the test each install it - one implementation,
+two installers - with the CLI's installation behind a flag, because the counter's own cost is an atomic
+increment on every allocation and 18 million of those is not something a normal compile should pay.
+
+That is the next measurement, and it is worth doing before any fix: twenty allocations per value is either
+a handful of per-value collections that could be reserved once, or something that allocates per *use* of a
+value - and those two have different fixes.
+
 ### M188 - 2026-12-01 - the measurement that closed a question whose premise was wrong
 
 `M187` left a question inside `mem2reg`'s 26%: if a load in a block nothing can reach still vetoed the slot
