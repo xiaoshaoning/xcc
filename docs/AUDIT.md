@@ -786,6 +786,34 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M188 - 2026-12-01 - the reordering that would have rescued nothing
+
+`M187` closed with one question inside `mem2reg`'s 26%: `prune` deletes unreachable blocks *after*
+`mem2reg` runs, so a load in a block nothing can reach still vetoes the slot that feeds it, and
+`int x; if (0) use(x); x = 1;` is indeterminate only in the arm that cannot run. If that share were large,
+running `prune` first would promote more slots for free.
+
+**It is zero.** The instrument threaded the giving-up block out of `plan_slot` - the block of the load that
+had no value on its path, or the target of the phi edge that had none - and counted how many of those
+blocks the entry cannot reach. Over `sqlite3.c`: **3 851 slots refused for a missing value, 0 of them at an
+unreachable site**. Over the 466-program corpus: **27 refused, 0 unreachable**.
+
+The number is exact rather than a lower bound, and that matters: the instrument records the *first* veto
+the dominator walk hits, and **one veto is enough to refuse the whole slot**, so the slots a reordering
+could rescue are a subset of those whose first veto is dead code - and that set is empty.
+
+So `mem2reg`'s 26% is C code that really does read a local that may not have been written. There is nothing
+to reorder, and the question is closed rather than deferred.
+
+**And a near-miss worth recording.** The first attempt to wire this instrument used `String::replace` on a
+line that was no longer there - the census had been removed by `M187`'s review - so the file compiled
+unchanged and the run printed nothing at all. Nothing is what "no give-ups" also prints. What separated the
+two readings was a single `grep` for the environment variable's name in the source: absent, therefore the
+instrument was not in the binary, therefore the empty output measured the absence of an instrument and not
+the absence of a phenomenon. A silent no-op in a scripted edit and a clean negative result look identical
+from the outside, and this project has already paid for that once (`M152`: a fix that never reached the
+file).
+
 ### M187 - 2026-12-01 - `mem2reg` refuses for a reason, and the reason is in the code
 
 `M186` ended with a named question: *why does `mem2reg` decline a copied parameter slot?* The suspicion was
