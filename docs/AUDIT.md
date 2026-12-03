@@ -819,6 +819,13 @@ register alone, so it still needs its extension and there is nothing to gain.
 | corpus against `clang -O2` | 3.010x | **2.995x** |
 | microbench, three runs | 274 / 220 / 230 ms | **234 / 170 / 167 ms** |
 
+**The timings were re-taken with the antivirus off, and that is a check rather than a courtesy.** The
+first numbers were measured while Huorong was running, and `M154` recorded what that costs: a binary that
+vanished mid-run, and a conclusion drawn from two variables changing at once. Five runs each instead of
+three, virus scanner stopped: **223 / 163 ms** (medians) against the earlier **230 / 170**, and
+`sqlite3.c -c` at 4 189-4 375 ms against the 4.4 s on record. So the machine had not been lying about
+these, and now that is measured rather than assumed.
+
 **Two things the change itself taught.** The first version missed the `imul $imm` site - the one path
 whose `canonicalise` the change had just removed - so a 32-bit multiply's result went into a loop with a
 dirty upper half; the byte-level test below caught it, not the C answers, which happened to agree. And
