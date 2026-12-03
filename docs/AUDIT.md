@@ -786,6 +786,63 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M186 - 2026-12-01 - the inliner that was built, measured, and did not pay
+
+The checklist's remaining items - SCCP, GVN, DCE, LICM, strength reduction, self-tail-calls - had been
+ordered by intuition, so before building any of them the benchmark was measured again, shape by shape,
+with the antivirus stopped:
+
+| shape | xcc | `clang -O0` | `-O1` | `-O2` | xcc / `-O1` |
+|---|---|---|---|---|---|
+| `mix` | 94 ms | 93 | 89 | 92 | **1.06x** |
+| `bytes` | 17 ms | 17 | 14 | 10 | 1.19x |
+| `calls` | 64 ms | 52 | **9** | 9 | **7.41x** |
+
+`mix` is at parity with `clang -O1`, `bytes` is a memory walk, and `calls` - `total += add3(i, i + 1, i +
+2)` thirty million times - is the whole deficit: `clang` inlines the three-add helper and this compiler
+emits the call. So the item was inlining, and the first step was a **census rather than code**.
+
+**The census.** Every call site in a module, resolved to its callee, counted per callee, with the rules a
+conservative inliner would apply - same translation unit, not variadic, no run-time stack allocation,
+address not taken except by the call, one call site, body under forty instructions:
+
+| | functions | call sites | inlinable | bodies' instructions |
+|---|---|---|---|---|
+| corpus (466 programs) | 596 | 366 | **52** | 551 |
+| `sqlite3.c` | 2 606 | 13 506 | **75** | 1 604 |
+| microbench | 5 | 9 | **3** | 75 |
+
+**One call site means no cost model**, which is the whole reason this was the version worth trying: the
+body is copied where its only caller was, so the image cannot grow - and the body then has no caller, so
+[`unused`] drops it. The census's first version *excluded external functions*, on the reasoning that a
+`static` is the only thing safe to inline; that measured **3 sites in 596 functions**, because a C function
+is external unless it says `static` - inlining an external one is legal, since its body still has to be
+emitted. The rule was wrong, not the demand.
+
+**It was built, and it worked, and it did not pay.** The pass cloned the callee's body over the call
+site, split the caller's block at the call, turned every `return` into a jump to a continuation block
+whose parameter *is* the call's result, mapped the callee's entry parameters to the call's arguments,
+iterated so that a body inlined into a caller takes its own call sites with it, and ran `unused` between
+rounds - because otherwise a callee's call site exists twice, once live and once in the dead copy, and its
+count of two stops it from ever being inlined. Every program it produced was **correct**: the fifteen
+fixtures, the corpus and the differential all agreed with `clang`.
+
+And then, on the shape it was built for: **`calls` went from 64 ms to 72**. The whole microbench went from
+240 to 230 ms, which is inside the noise. `.text` moved by about seven instructions.
+
+**Why**, as far as it was traced: inlined into `main` directly, the callee's parameters are promoted like
+any other; inlined into a *copy* of another function, they arrive as `slot int` / `store` / `load` and
+**`mem2reg` does not promote them** - the disassembly shows `lea 0x40(%rsp)`, three stores, and three
+`movslq` reloads for what should be three registers. That is the same mechanism that capped `M184`: the
+parameter-slot round trip costs two to three instructions per parameter, and an optimisation that creates
+more parameters pays it. Why a copied parameter survives `mem2reg` was not established, and the two-line
+reproduction does not show it - that is the next measurement if inlining is ever revisited.
+
+So the pass is **reverted**, with the numbers here rather than the feature. What the attempt is worth: the
+census (0.5% of sqlite's calls; 75 bodies) is a fact about C code that no amount of reasoning would have
+produced, the benchmark now has a per-shape baseline, and the remaining checklist has still *no* measured
+demand - the honest next step is a workload where a gap is measured, not the next pass on a list.
+
 ### M185 - 2026-12-01 - the arithmetic was 64-bit in the bytes and 32-bit in the operation
 
 The plan's last unbuilt item said "the zero-extension count", with a note that it needed a measurement
