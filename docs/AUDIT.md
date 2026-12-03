@@ -824,11 +824,20 @@ site, split the caller's block at the call, turned every `return` into a jump to
 whose parameter *is* the call's result, mapped the callee's entry parameters to the call's arguments,
 iterated so that a body inlined into a caller takes its own call sites with it, and ran `unused` between
 rounds - because otherwise a callee's call site exists twice, once live and once in the dead copy, and its
-count of two stops it from ever being inlined. Every program it produced was **correct**: the fifteen
-fixtures, the corpus and the differential all agreed with `clang`.
+count of two stops it from ever being inlined.
+
+**What was actually verified, and what was not.** This paragraph first said "every program it produced was
+correct: the fifteen fixtures, the corpus and the differential all agreed with `clang`", and that was
+never run - the pass was reverted before the suites. What *was* run is this: the microbench, whose three
+answers were identical to the ones without inlining; the C runtime, which compiles and where the verifier
+caught both of the pass's real bugs; and two three-line programs built to compare one inlined shape with
+another. So "correct on everything" is not known, and the pass would have needed the 418-program
+differential before any such sentence could be written. Reverted without it, which is the right order:
+the measurement had already said it did not pay.
 
 And then, on the shape it was built for: **`calls` went from 64 ms to 72**. The whole microbench went from
-240 to 230 ms, which is inside the noise. `.text` moved by about seven instructions.
+240 to 230 ms, which is inside the noise, and the microbench image's `.text` moved by about seven
+instructions - those two numbers are all that was measured, not the corpus.
 
 **Why**, as far as it was traced: inlined into `main` directly, the callee's parameters are promoted like
 any other; inlined into a *copy* of another function, they arrive as `slot int` / `store` / `load` and
