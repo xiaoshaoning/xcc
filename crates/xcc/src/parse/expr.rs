@@ -122,7 +122,11 @@ impl Parser<'_> {
             if self.types.is_pointer(left.ty) && self.returned_by_an_implicit_call(&right) {
                 self.warning(
                     span,
-                    "a function nothing declared returns `int`, and its result is assigned to a                      pointer: taken to be the address it was with C89's compilers and is with MSVC                      (C4047)",
+                    concat!(
+                        "a function nothing declared returns `int`, and its result is assigned to a ",
+                        "pointer: taken to be the address it was with C89's compilers and is with MSVC ",
+                        "(C4047)"
+                    ),
                 );
             } else {
                 let (to, from) = (self.describe(left.ty), self.describe(right.ty));

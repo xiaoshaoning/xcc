@@ -612,7 +612,7 @@ impl FunctionLowering<'_> {
                 let (size, signed, class) = self.scalar(*ty, span)?;
                 if class != Class::Integer || !matches!(size, 1 | 2 | 4 | 8) {
                     return Err(NotYet {
-                        message: "a segment read of something that is not an integer of 1, 2, 4 or 8                                   bytes"
+                        message: "a segment read of something that is not an integer of 1, 2, 4 or 8 bytes"
                             .into(),
                         span,
                     });
@@ -656,7 +656,7 @@ impl FunctionLowering<'_> {
                 let (size, signed, class) = self.scalar(*ty, span)?;
                 if class != Class::Integer || !matches!(size, 1 | 2 | 4 | 8) {
                     return Err(NotYet {
-                        message: "an atomic operation on this type: it needs an integer of 1, 2, 4                                   or 8 bytes"
+                        message: "an atomic operation on this type: it needs an integer of 1, 2, 4 or 8 bytes"
                             .into(),
                         span,
                     });
