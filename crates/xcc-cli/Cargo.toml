@@ -15,8 +15,9 @@ default = ["dos16"]
 # The measuring stick (PLAN.md M9): borland-reborn's port of Borland C++ 2.0, loaded at run time.
 # A build without this feature has no `--target` flag and no FFI at all (CONSTRAINTS 7).
 dos16 = ["dep:bcc20-sys"]
-# Install the counting allocator, so `--time-report` can print allocations per stage. Off by default:
-# an atomic increment on every allocation is tens of milliseconds on `sqlite3.c`.
+# Install the counting allocator, so `--time-report` can print allocations per stage. Off by default,
+# because counting is not cheap: `sqlite3.c` compiles in 22 160 ms with it and 4 114 without - about a
+# microsecond per allocation, a factor of 5.4 (`AUDIT.md` M190).
 allocation-count = []
 
 [dependencies]

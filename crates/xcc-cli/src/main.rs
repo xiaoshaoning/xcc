@@ -8,10 +8,11 @@ use clap::{ArgAction, Parser, ValueEnum};
 
 /// **The counting allocator, installed only when this build asks for it.**
 ///
-/// An atomic increment per allocation is a few nanoseconds, and `sqlite3.c` allocates eighteen million
-/// times - tens of milliseconds on a four-second compile, paid by every user for a number almost nobody
-/// wants. So the wrapper lives behind `--features allocation-count` and the *counter* is in the library,
-/// which means the ratchet test and this report count the same thing.
+/// **Counting is not cheap, and the number is here rather than from intuition**: `sqlite3.c` compiles in
+/// 22 160 ms with this wrapper and 4 114 without, for eighteen million allocations - about a microsecond
+/// each, a factor of 5.4. So it lives behind `--features allocation-count`, paid by nobody who did not ask,
+/// while the *counter* is in the library, which is what makes the ratchet test and this report count the
+/// same thing.
 #[cfg(feature = "allocation-count")]
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;

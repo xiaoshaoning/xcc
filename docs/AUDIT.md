@@ -800,10 +800,10 @@ and calls [`xcc::allocations::record`]. `tests/allocations.rs` was switched onto
 private copy of the same counter: the gate and the measurement now count one thing, which is the whole
 reason to move it.
 
-**The CLI installs the wrapper behind `--features allocation-count`**, because an atomic increment per
-allocation is not free: with it on, `sqlite3.c` compiles in **22 160 ms** instead of 4 114. The report's
-times under that feature are therefore not comparable with any other measurement in this file - the counter
-is the measurement, and everything else in that run is slowed by it. Without the feature the report prints
+**The CLI installs the wrapper behind `--features allocation-count`**, because counting is not free:
+with it on, `sqlite3.c` compiles in **22 160 ms** instead of 4 114. The report's times under that feature
+are therefore not comparable with any other measurement in this file - the counter is the measurement, and
+everything else in that run is slowed by it. Without the feature the report prints
 no allocation block at all, because a column of zeroes is a warning a reader stops seeing.
 
 **The split**, `sqlite3.c`, `--opt-level=2`:
@@ -818,8 +818,24 @@ allocations
 
 which reproduces `M171`'s stage split (preprocess 9%, parse 9%, passes 53%, back end 29%) from one
 implementation instead of a second instrument - and adds what `M171` could not show, that **no pass
-dominates**: every one of the six allocates between 46 000 and 2 700 000 times, and the sum of the six rows
-is about 1.3 million short of the passes' total, which is the verifier that runs after each of them.
+dominates**: every one of the six allocates between 46 000 and 2 700 000 times.
+
+**The 1.3 million the six rows do not cover is the front-end verification**, and the first version of this
+paragraph said it was "the verifier that runs after each of them" - which is wrong twice: that verifier is
+*inside* `checked`, so it is already in the rows, and what is left over runs **before the first pass's
+clock**, at the top of the per-function loop (`optimised` verifies the cir the front end wrote before any
+pass touches it, and says so in its comment). Measured as a gap rather than assumed: 502 allocations per
+function in `sqlite3.c` and 11 in a two-function file, so it is per value and not per function - which is
+what a verifier that walks every value and instruction does. The attribution still rests on reading the
+loop, because a gap cannot name itself; what makes it more than a guess is that the only code outside the
+rows is that one call.
+
+**And the instrument costs more than the paragraph first claimed.** It said an atomic increment is "a few
+nanoseconds" and the whole thing "tens of milliseconds"; the measurement in the same commit says `sqlite3.c`
+takes **22 160 ms with the counter and 4 114 without** - about a microsecond per allocation, a factor of
+5.4. Whether that is the atomic, the lost inlining of a hot allocator, or cache-line contention on the
+counter does not matter for the decision: the feature stays off by default, and every duration in that run
+is inflated by it.
 
 **So the next question is sharper and smaller**: 1 050 allocations per function inside `mem2reg` alone
 (2 738 071 over 2 606 functions), and about 780 in `dce`. Neither is "a few per-value collections that could
