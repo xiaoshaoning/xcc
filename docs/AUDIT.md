@@ -824,8 +824,24 @@ spill changes the code.
 
 **And the interesting part is what did not happen**: no behaviour changed, no test needed adjusting, no
 output moved. Seven milestones of allocation work have removed **67% of this compiler's allocations on
-`sqlite3.c`** (18 165 721 to 6 007 835) and not one instruction of generated code changed - which is exactly
-what this work was supposed to be.
+`sqlite3.c`** (18 165 721 to 6 007 835), and the corpus's total `.text` is **69 296 bytes - the same number
+as before the change**, with all 418 differential programs behaving identically.
+
+**"Not one instruction changed" is more than that evidence supports**, and this paragraph said it first: two
+instructions swapped for two of the same size would leave both the total and the behaviour identical. What is
+established is the size and the behaviour, not a byte-for-byte comparison; the honest claim is the narrower
+one.
+
+**And the change has a cost the first version of this entry did not state**: the sparse form was O(the sets'
+contents) memory, and the dense one is **O(blocks x values)**. Measured over `sqlite3.c`'s 2 564 functions,
+the four matrices peak at **9 254 400 bytes - 9.25 MB - for the largest function** (2 410 blocks, 7 634
+values), against a median of 224 bytes. It is transient and per function, and peak RSS was not measured; but
+a compiler that trades 2.2 million allocations for a nine-megabyte matrix should say so, and the shape of the
+trade is now in the record rather than in a reader's imagination.
+
+The time moved in the right direction and is not claimed: 2 666 and 2 651 ms in two runs against 2 903-3 046
+before, with a third run at 5 272 ms on the same machine minutes later. A duration that varies by 2x between
+runs is not a measurement of this change.
 
 ### M199 - 2026-12-01 - the two fields that existed for an assertion compiled out of release
 
