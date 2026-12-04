@@ -21,8 +21,6 @@
 //! whole of the coalescing here - no interference graph, no iteration - and most of the bytes it
 //! removed were copies.
 
-use std::collections::{BTreeSet, HashSet};
-
 pub(crate) use super::VReg;
 use super::{BlockTerm, MachineFunction};
 
@@ -147,6 +145,87 @@ struct Interval {
     /// The value this one is computed from, if it is: an operation that writes a copy of an operand
     /// costs a `mov` unless the two get the same register, and the interval can ask for it here.
     hint: Option<VReg>,
+}
+
+/// **A dense set of values, one row per block.**
+///
+/// The liveness fixpoint is union and difference over per-block sets of values, and the sets were
+/// `BTreeSet`s: one insert per operand and a node allocated whenever a tree's array split, per block.
+/// `M197` measured `regalloc` at 1 157 allocations per function - **30% of the whole compile** - and this
+/// is where a large part of it was.
+///
+/// The values are numbered densely (`VReg(n)` with n < the function's value count), so a bit matrix is
+/// the natural shape: one allocation per relation for the whole function, instead of one per insert.
+struct ValueSet {
+    /// 64-bit words per row.
+    words: usize,
+    /// `rows * words` bits, row-major.
+    bits: Vec<u64>,
+}
+
+impl ValueSet {
+    fn new(rows: usize, values: usize) -> Self {
+        let words = values.div_ceil(64).max(1);
+        Self {
+            words,
+            bits: vec![0; rows * words],
+        }
+    }
+
+    fn insert(&mut self, row: usize, value: VReg) {
+        let value = value.0 as usize;
+        self.bits[row * self.words + value / 64] |= 1 << (value % 64);
+    }
+
+    fn contains(&self, row: usize, value: VReg) -> bool {
+        let value = value.0 as usize;
+        self.bits[row * self.words + value / 64] & (1 << (value % 64)) != 0
+    }
+
+    fn clear_row(&mut self, row: usize) {
+        let start = row * self.words;
+        self.bits[start..start + self.words].fill(0);
+    }
+
+    /// `self[row] = other[other_row]`.
+    fn set_row_from(&mut self, row: usize, other: &ValueSet, other_row: usize) {
+        let (to, from) = (row * self.words, other_row * other.words);
+        self.bits[to..to + self.words].copy_from_slice(&other.bits[from..from + other.words]);
+    }
+
+    /// `self[row] |= other[other_row]`.
+    fn union_row_from(&mut self, row: usize, other: &ValueSet, other_row: usize) {
+        let (to, from) = (row * self.words, other_row * other.words);
+        for word in 0..self.words {
+            self.bits[to + word] |= other.bits[from + word];
+        }
+    }
+
+    /// `self[row] &= !other[other_row]`.
+    fn remove_row_from(&mut self, row: usize, other: &ValueSet, other_row: usize) {
+        let (to, from) = (row * self.words, other_row * other.words);
+        for word in 0..self.words {
+            self.bits[to + word] &= !other.bits[from + word];
+        }
+    }
+
+    fn row_eq(&self, row: usize, other: &ValueSet, other_row: usize) -> bool {
+        let (a, b) = (row * self.words, other_row * other.words);
+        self.bits[a..a + self.words] == other.bits[b..b + other.words]
+    }
+
+    /// Visit the values in one row, in ascending order.
+    fn each_in(&self, row: usize, mut visit: impl FnMut(VReg)) {
+        let start = row * self.words;
+        for (index, word) in self.bits[start..start + self.words].iter().enumerate() {
+            let mut word = *word;
+            while word != 0 {
+                let bit = word.trailing_zeros() as usize;
+                visit(VReg((index * 64 + bit) as u32));
+                word &= word - 1;
+            }
+        }
+    }
 }
 
 /// Allocate registers for one function.
@@ -363,8 +442,8 @@ struct Positions {
     /// on the way in, they made the fixpoint quadratic in the number of values - `contains` on a list
     /// of three thousand - and a function the size of miniz's inflater never finished: the whole
     /// function's allocate call is still running after thirty minutes.
-    uses: Vec<BTreeSet<VReg>>,
-    defined: Vec<BTreeSet<VReg>>,
+    uses: ValueSet,
+    defined: ValueSet,
     /// How many virtual registers the function names.
     value_count: usize,
     /// What each block can go to, as block indices.
@@ -408,33 +487,30 @@ impl Positions {
         // so "defined anywhere in this block" is enough - and it is asked once per block rather than
         // once per operand, which is the difference between linear and quadratic in the size of a
         // block.
-        let uses = func
-            .blocks
-            .iter()
-            .map(|block| {
-                let defined: HashSet<VReg> =
-                    block.ops.iter().filter_map(|op| op.defined()).collect();
-                let mut uses: BTreeSet<VReg> = BTreeSet::new();
-                for op in &block.ops {
-                    op.each_operand(|operand| {
-                        if !defined.contains(&operand) {
-                            uses.insert(operand);
-                        }
-                    });
+        // **Two dense relations, built block by block.** `defined` is filled first, because a block's
+        // uses are "the operands it does not define" - and asking the bit matrix costs nothing, where
+        // the old shape built a `HashSet` per block to ask the same question.
+        let mut uses = ValueSet::new(func.blocks.len(), value_count);
+        let mut defined = ValueSet::new(func.blocks.len(), value_count);
+        for (index, block) in func.blocks.iter().enumerate() {
+            for op in &block.ops {
+                if let Some(result) = op.defined() {
+                    defined.insert(index, result);
                 }
-                for operand in block.term.operands() {
-                    if !defined.contains(&operand) {
-                        uses.insert(operand);
+            }
+            for op in &block.ops {
+                op.each_operand(|operand| {
+                    if !defined.contains(index, operand) {
+                        uses.insert(index, operand);
                     }
+                });
+            }
+            for operand in block.term.operands() {
+                if !defined.contains(index, operand) {
+                    uses.insert(index, operand);
                 }
-                uses
-            })
-            .collect();
-        let defined = func
-            .blocks
-            .iter()
-            .map(|block| block.ops.iter().filter_map(|op| op.defined()).collect())
-            .collect();
+            }
+        }
         let successors = func
             .blocks
             .iter()
@@ -521,12 +597,10 @@ impl Positions {
         let (live_in, live_out) = self.liveness();
         for (index, _) in func.blocks.iter().enumerate() {
             let end = self.block_end[index].saturating_sub(1);
-            for value in &live_out[index] {
-                touch(*value, end, false, &mut intervals);
-            }
-            for value in &live_in[index] {
-                touch(*value, self.block_start[index], false, &mut intervals);
-            }
+            live_out.each_in(index, |value| touch(value, end, false, &mut intervals));
+            live_in.each_in(index, |value| {
+                touch(value, self.block_start[index], false, &mut intervals)
+            });
         }
         let mut intervals: Vec<Interval> = intervals.into_iter().flatten().collect();
         // **A value's interval must not start before its first definition**, and the slot mechanism is
@@ -605,26 +679,28 @@ impl Positions {
     }
 
     /// Live-in and live-out sets per block, by the textbook backwards fixpoint.
-    fn liveness(&self) -> (Vec<BTreeSet<VReg>>, Vec<BTreeSet<VReg>>) {
-        let blocks = self.uses.len();
-        let mut live_in = vec![BTreeSet::new(); blocks];
-        let mut live_out = vec![BTreeSet::new(); blocks];
+    fn liveness(&self) -> (ValueSet, ValueSet) {
+        let blocks = self.successors.len();
+        let mut live_in = ValueSet::new(blocks, self.value_count);
+        let mut live_out = ValueSet::new(blocks, self.value_count);
+        // Two scratch rows, so the fixpoint allocates nothing per iteration: `out` accumulates a
+        // block's successors, `into` is `uses ∪ (out - defined)`, which is the same set as
+        // `uses ∪ out - defined` because a block's uses and its definitions are disjoint.
+        let mut out = ValueSet::new(1, self.value_count);
+        let mut into = ValueSet::new(1, self.value_count);
         loop {
             let mut changed = false;
             for block in (0..blocks).rev() {
-                let mut out: BTreeSet<VReg> = BTreeSet::new();
+                out.clear_row(0);
                 for successor in &self.successors[block] {
-                    out.extend(live_in[*successor].iter().copied());
+                    out.union_row_from(0, &live_in, *successor);
                 }
-                let mut into: BTreeSet<VReg> = self.uses[block].clone();
-                for value in &out {
-                    if !self.defined[block].contains(value) {
-                        into.insert(*value);
-                    }
-                }
-                if out != live_out[block] || into != live_in[block] {
-                    live_out[block] = out;
-                    live_in[block] = into;
+                into.set_row_from(0, &out, 0);
+                into.union_row_from(0, &self.uses, block);
+                into.remove_row_from(0, &self.defined, block);
+                if !out.row_eq(0, &live_out, block) || !into.row_eq(0, &live_in, block) {
+                    live_out.set_row_from(block, &out, 0);
+                    live_in.set_row_from(block, &into, 0);
                     changed = true;
                 }
             }

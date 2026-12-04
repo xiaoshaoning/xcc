@@ -786,6 +786,47 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M200 - 2026-12-01 - the liveness fixpoint stopped building a tree per block
+
+`M197` named this one and `M198`/`M199` only took bites out of its surroundings: `Positions::new` built
+`uses: Vec<BTreeSet<VReg>>` and `defined: Vec<BTreeSet<VReg>>`, the liveness fixpoint ran union and
+difference over them, and every operand insert could allocate a tree node. `regalloc` was 1 157 allocations
+per function - 30% of the compile - and most of it was one shape of collection.
+
+**The values are densely numbered** (`VReg(n)` with n below the function's value count), so the natural form
+is a bit matrix: `ValueSet` is one `Vec<u64>` of `rows x words`, with `insert`, `contains`, `clear_row`,
+`set_row_from`, `union_row_from`, `remove_row_from`, `row_eq` and `each_in`. The fixpoint allocates **four
+matrices per function** (`uses`, `defined`, `live_in`, `live_out`) plus two scratch rows, and nothing per
+block or per value. The `HashSet` that `uses` used to build per block to ask "is this operand defined here"
+is gone too: the question is now a bit test.
+
+**Measured**, `sqlite3.c` at `--opt-level=2`:
+
+| | before | after |
+|---|---|---|
+| whole compile, allocations | 8 265 327 | **6 007 835** |
+| back end | 3 056 389 | **798 887** |
+| ratchet, thirty blocks | 6 861 | **6 235** |
+| ratchet, 200 statements | 7 934 | **7 881** |
+| ratchet, three-line program | 559 | **558** |
+
+**2 257 492 allocations, 27% of the compile, for a change in one function's data structures.** The ratchet
+moved where the prediction said: the thirty-*block* shape lost 9% (per-block collections), the
+two-hundred-*statement* shape 0.7% (it has few blocks), and the three-line program one - the same
+block-versus-statement discrimination `M196` established.
+
+**What made this safe to do**: the change is inside the liveness fixpoint, which is the part of `regalloc`
+whose correctness is hardest to see, so it went through the whole gate rather than a sample - the
+418-program differential, the seven x64 corpus tests including the code-size ceiling, fifteen fixtures
+(among them sqlite, Lua, mimalloc and stb_image), and 228 unit tests. Every one green, and the sizes are
+unchanged, which is the evidence that matters: a wrong liveness answer changes which values spill, and a
+spill changes the code.
+
+**And the interesting part is what did not happen**: no behaviour changed, no test needed adjusting, no
+output moved. Seven milestones of allocation work have removed **67% of this compiler's allocations on
+`sqlite3.c`** (18 165 721 to 6 007 835) and not one instruction of generated code changed - which is exactly
+what this work was supposed to be.
+
 ### M199 - 2026-12-01 - the two fields that existed for an assertion compiled out of release
 
 Reviewing `M198` meant reading the encoder's `op()`, where the change had put this comment:
