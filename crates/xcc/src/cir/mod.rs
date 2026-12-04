@@ -423,6 +423,61 @@ impl Inst {
         used_values(self)
     }
 
+    /// **Walk the values this instruction reads without building a list of them.**
+    ///
+    /// The same match as [`Self::rewrite_values`], read-only, and the two are the same fact about an
+    /// instruction - which operands it has - so a new instruction variant has to be added to both. That
+    /// is one more place than ideal and one fewer than a second copy of the list would be.
+    ///
+    /// It exists because the verifier walked `used_values(inst)` for every instruction of every function
+    /// after **every pass**, and `used_values` returns a `Vec`: one allocation per instruction per check,
+    /// six passes plus the front end, which measured as about **eight of `sqlite3.c`'s eighteen million
+    /// allocations** (`M191`, `M192`). Checking that the passes did not break anything should not cost
+    /// more than the passes.
+    pub(crate) fn each_operand(&self, mut visit: impl FnMut(Value)) {
+        match self {
+            Inst::Load { address, .. } => visit(*address),
+            Inst::StackAlloc { size, .. } => visit(*size),
+            Inst::StackRestore { mark, .. } => visit(*mark),
+            Inst::Store { address, value, .. } => {
+                visit(*address);
+                visit(*value);
+            }
+            Inst::Binary { left, right, .. } => {
+                visit(*left);
+                visit(*right);
+            }
+            Inst::Compare { left, right, .. } => {
+                visit(*left);
+                visit(*right);
+            }
+            Inst::SegmentRead { address, .. } => visit(*address),
+            Inst::AtomicCas {
+                pointer,
+                expected,
+                desired,
+                ..
+            } => {
+                visit(*pointer);
+                visit(*expected);
+                visit(*desired);
+            }
+            Inst::Unary { value, .. } | Inst::Convert { value, .. } => visit(*value),
+            Inst::Call { callee, args, .. } => {
+                visit(*callee);
+                for arg in args {
+                    visit(*arg);
+                }
+            }
+            Inst::Slot { .. }
+            | Inst::StackMark { .. }
+            | Inst::Const { .. }
+            | Inst::VaStart { .. }
+            | Inst::GlobalAddress { .. } => {}
+            Inst::VaArg { list, .. } => visit(*list),
+        }
+    }
+
     /// Rewrite the values this instruction reads; its own result is untouched.
     fn rewrite_values(&mut self, rewrite: &mut impl FnMut(Value) -> Value) {
         match self {
@@ -1260,11 +1315,17 @@ impl Func {
         // was a depth-first walk per use: 7 seconds of `sqlite3.c` became 40.
         let idom = self.dominator_tree();
         let live = self.reachable_blocks();
+        // **One scratch vector for the whole function**, refilled per instruction: the operands have to
+        // be walked and a closure cannot use `?`, so the two-step is the price of not allocating per
+        // instruction - which is what this loop used to do, once per instruction per pass (`M192`).
+        let mut used = Vec::new();
         for (index, block) in self.blocks.iter().enumerate() {
             let here = Block(index as u32);
             for inst in &block.insts {
-                for used in used_values(inst) {
-                    self.check_dominates(&idom, &live, here, used, types)?;
+                used.clear();
+                inst.each_operand(|value| used.push(value));
+                for value in &used {
+                    self.check_dominates(&idom, &live, here, *value, types)?;
                 }
             }
             match block.term.as_ref().expect("checked above") {
@@ -1826,34 +1887,9 @@ pub(crate) fn term_operands(term: &Term) -> Vec<Value> {
 /// Every value an instruction reads, in a fixed order: the verifier walks them, and a pass
 /// rewrites them, and both must agree on what "the operands" are.
 fn used_values(inst: &Inst) -> Vec<Value> {
-    match inst {
-        Inst::Load { address, .. } => vec![*address],
-        Inst::Store { address, value, .. } => vec![*address, *value],
-        Inst::Binary { left, right, .. } => vec![*left, *right],
-        Inst::Compare { left, right, .. } => vec![*left, *right],
-        Inst::AtomicCas {
-            pointer,
-            expected,
-            desired,
-            ..
-        } => vec![*pointer, *expected, *desired],
-        Inst::SegmentRead { address, .. } => vec![*address],
-        Inst::Unary { value, .. } => vec![*value],
-        Inst::Convert { value, .. } => vec![*value],
-        Inst::Call { callee, args, .. } => {
-            let mut used = vec![*callee];
-            used.extend(args.iter().copied());
-            used
-        }
-        Inst::VaArg { list, .. } => vec![*list],
-        Inst::StackAlloc { size, .. } => vec![*size],
-        Inst::StackMark { .. } => Vec::new(),
-        Inst::StackRestore { mark, .. } => vec![*mark],
-        Inst::Slot { .. }
-        | Inst::Const { .. }
-        | Inst::VaStart { .. }
-        | Inst::GlobalAddress { .. } => Vec::new(),
-    }
+    let mut values = Vec::new();
+    inst.each_operand(|value| values.push(value));
+    values
 }
 
 #[cfg(test)]

@@ -786,6 +786,41 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M192 - 2026-12-01 - the verifier stopped allocating for every instruction it checked
+
+`M191` named the change and its prize: the verifier walked `used_values(inst)` for every instruction after
+every pass, and `used_values` returned a `Vec`. The change is an `Inst::each_operand` visitor - the same
+match `rewrite_values` already has, read-only - with `used_values` **implemented on top of it**, so the
+list and the walk cannot disagree about what an instruction's operands are. `used_values`'s own copy of the
+match went with it, thirty lines that had been a third statement of the same fact.
+
+The verifier then keeps **one** scratch vector for the whole function and refills it per instruction (a
+closure cannot use `?`, and the two-step is the price of not allocating).
+
+**Measured through `Compile`, not the CLI**, because the release binary stopped being executable mid-session
+(`M154`'s signature returning: exit 127, and a copy gives `Permission denied`):
+
+| | before | after |
+|---|---|---|
+| `sqlite3.c`, whole compile | 17 751 578 | **14 841 486** |
+| a 200-statement function | 23 573 | **18 353** |
+| a thirty-block function | 11 595 | **10 777** |
+| a three-line program | 559-564 | 564 |
+
+**2.9 million allocations, 16% of the compile** - and the two remaining rows are the interesting ones. The
+three-line program's count did not move (564 against 559, which is build-to-build noise), so the ratchet
+had **ratified the old number**: it measured programs with ten and a hundred instructions, and the cost
+being removed was per instruction. A gate that cannot see the change it guards is not a gate, so the ratchet
+gained a fourth shape - 200 statements in one function, built in the test rather than written as a constant
+nobody can audit - with its own ceiling, and all four shapes now print their numbers when `XCC_RATCHET` is
+set, because a ceiling is a number somebody has to be able to check.
+
+**The prize was overstated, again, and in the same way.** `M191` predicted "about eight million of
+eighteen". The arithmetic was `365 575 instructions x 7 checks x 1 allocation`, which is 2.56 million - the
+eight came from assuming the verifier's other allocations were per-instruction too. The measured removal
+(2.9 million) matches the arithmetic, not the prediction, which is the second time this arc has produced a
+number by assuming a coefficient and then found it wrong; the first was `M189`'s per-value figure.
+
 ### M191 - 2026-12-01 - the verifier is 44% of the pass that was being measured
 
 `M190` left one question: 1 050 allocations per function inside `mem2reg`, which is neither a per-function

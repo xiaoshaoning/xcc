@@ -105,14 +105,19 @@ const MANY_BLOCKS: &str = "int f(int a, int b, int c) {
 int main(void) { return f(1, 2, 3); }
 ";
 
-/// **11 595 measured**, and 11 608 before `M172` turned `mem2reg`'s per-block maps into `Vec`s - a
+/// **10 777 measured** (`11 595` before `M192` stopped the verifier allocating a `Vec` per instruction
+/// it checked, which is seven of those per instruction per compile), and 11 608 before `M172` turned
+/// `mem2reg`'s per-block maps into `Vec`s - a
 /// difference of thirteen allocations, which was the surprise: the per-block collections are 0.1% of
 /// what a thirty-block function costs, so *they* were never where `M171`'s nine million lived. The
 /// ceiling is 8% above the measurement, which is what makes it a per-*statement* regression guard and
 /// **not** a guard on the per-block shape it was written for - thirteen allocations would disappear
 /// inside that headroom. The comment on the assertion says so: a gate must not name a cost it cannot
 /// see.
-const MOST_FOR_MANY_BLOCKS: u64 = 12_500;
+const MOST_FOR_MANY_BLOCKS: u64 = 11_600;
+
+/// **19 500 measured**, with the headroom the other ceilings carry.
+const MOST_FOR_A_LONG_FUNCTION: u64 = 19_500;
 
 /// **One test, not three.** The counting allocator sees every thread, and `cargo test` runs test
 /// functions in parallel - so two of them measure each other, and the first version of this file
@@ -159,5 +164,44 @@ fn the_allocation_ratchet() {
         // statement added. A gate whose message named the smaller shape would be measuring the
         // wrong thing and saying so, which is worse than measuring the right one and staying quiet.
         "compiling a thirty-block function allocated {many} times, past {MOST_FOR_MANY_BLOCKS}:          something now allocates per statement, where the count actually lives"
+    );
+
+    // 4. **A long function**, the shape that can see a per-*instruction* cost - the two above cannot, and
+    //    this is the measurement `M192` changed: 23 573 before, 18 353 after.
+    // **Built here rather than written as a constant**, because a constant long enough to have enough
+    //    instructions is two hundred lines of C with a ceiling nobody can audit. The first version of
+    //    this shape was a twelve-statement "200" - the name, the comment and the number disagreed, which
+    //    is the failure this file keeps recording.
+    let mut long_source = String::from(
+        "int f(int a)
+{
+    int x = 0;
+",
+    );
+    for i in 0..200 {
+        long_source.push_str(&format!(
+            "    x = x + a * {i};
+"
+        ));
+    }
+    long_source.push_str(
+        "    return x;
+}
+int main(void) { return f(2); }
+",
+    );
+    let before = xcc::allocations::now();
+    Compile::new(Options::default())
+        .compile("long.c", &long_source)
+        .expect("it compiles");
+    let long = xcc::allocations::now() - before;
+    // **The gate says what it measured**, when asked: a ceiling is a number somebody has to be able to
+    // check, and until now this test reported nothing on success.
+    if std::env::var("XCC_RATCHET").is_ok() {
+        eprintln!("ratchet: preprocess {preprocessed} compile {compiled} many {many} long {long}");
+    }
+    assert!(
+        long <= MOST_FOR_A_LONG_FUNCTION,
+        "a two-hundred-statement function allocated {long} times, past {MOST_FOR_A_LONG_FUNCTION}:          something now allocates per instruction"
     );
 }
