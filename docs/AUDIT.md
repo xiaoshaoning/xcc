@@ -786,6 +786,45 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M199 - 2026-12-01 - the two fields that existed for an assertion compiled out of release
+
+Reviewing `M198` meant reading the encoder's `op()`, where the change had put this comment:
+
+> *"The debug check's own list. It exists so a `debug_assert!` can ask whether an operation declared every
+> value it reads; collecting it is fine here because the whole field is only filled when assertions are on."*
+
+**It was not.** The field was filled in every build, and beside it a second one:
+
+```rust
+let mut declared = Vec::new();
+op.each_operand(|value| declared.push(value));
+self.operands = declared;
+self.encoded = format!("{op:?}");
+```
+
+A `Vec` and a `String` per operation, in release, for an assertion that does not exist in release. That is
+this project's most-repeated defect arriving in a new form - not a comment describing a check the code does
+not make, but a comment describing a **build** the code does not have - and it is `M190`'s lesson in the
+other direction: there the counter was built in release for a debug-only reader, here two fields were.
+
+Gating them on `debug_assertions` needed the assertion gated too, not just the fields: **`debug_assert!`
+type-checks its arguments even when it compiles to nothing**, which is `M184`'s E0425 learned a second time.
+And it changes what the ratchet can see, which is worth stating plainly: **the ratchet runs in a debug
+build, where those fields still exist**, so it did not move at all (`6 861` and `7 934` before and after).
+A release-only win is invisible to a debug-build gate - which is why `--time-report` under
+`--features allocation-count` is the instrument for this one, and why both exist.
+
+**Measured**, `sqlite3.c` at `--opt-level=2`:
+
+| | before | after |
+|---|---|---|
+| whole compile, allocations | 9 500 081 | **8 265 327** |
+| back end | 4 291 133 | **3 056 389** |
+| ratchet, thirty blocks / 200 statements | 6 861 / 7 934 | 6 861 / 7 934 |
+
+1 234 744 allocations, **13% of the compile**, for two fields that were never read in the build that paid
+for them.
+
 ### M198 - 2026-12-01 - the machine layer had the same list, and the ratchet read it backwards
 
 `M197` found `regalloc` at 1 157 allocations per function and went to look at its own data structures. What

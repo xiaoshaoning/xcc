@@ -217,7 +217,9 @@ pub(crate) fn function(func: &MachineFunction, allocation: &Allocation) -> Encod
         fixups: Vec::new(),
         labels: Vec::new(),
         allocation,
+        #[cfg(debug_assertions)]
         operands: Vec::new(),
+        #[cfg(debug_assertions)]
         encoded: String::new(),
         body_base,
         spill_base,
@@ -254,8 +256,11 @@ pub(crate) fn function(func: &MachineFunction, allocation: &Allocation) -> Encod
         // The first version of this guard did not, and reported a `Call` "reading its own
         // destination" three times over: the branch after it was reading the call's result, which is
         // exactly right and was being blamed on the call.
-        encoder.operands = block.term.operands();
-        encoder.encoded = format!("{:?}", block.term);
+        #[cfg(debug_assertions)]
+        {
+            encoder.operands = block.term.operands();
+            encoder.encoded = format!("{:?}", block.term);
+        }
         match &block.term {
             BlockTerm::Return(value) => {
                 if let Some(value) = value {
@@ -359,8 +364,15 @@ struct Encoder<'a> {
     /// range at the instruction, so the allocator may hand its register to the destination - the
     /// instruction then reads from wherever the destination landed. Five times in this back end, and
     /// every time found by reading code rather than by a test.
+    ///
+    /// **Both this and `encoded` exist only for that assertion.** They were filled in every build -
+    /// a `Vec` and a `String` per operation, in release, for a check that is compiled out of release -
+    /// and the first comment here claimed otherwise, which is this project's most-repeated defect:
+    /// a comment describing a check the code does not make (`M199`).
+    #[cfg(debug_assertions)]
     operands: Vec<VReg>,
     /// The same operation, printed, so a failure says which one lied.
+    #[cfg(debug_assertions)]
     encoded: String,
     /// Where the outgoing argument slots start, from `rsp`: above the shadow space, where a callee
     /// reads its fifth argument.
@@ -517,13 +529,15 @@ impl Encoder<'_> {
     // ---------------------------------------------------------------- operations
 
     fn op(&mut self, op: &Op) {
-        // **The debug check's own list.** It exists so a `debug_assert!` can ask whether an operation
-        // declared every value it reads; collecting it is fine here because the whole field is only
-        // filled when assertions are on.
-        let mut declared = Vec::new();
-        op.each_operand(|value| declared.push(value));
-        self.operands = declared;
-        self.encoded = format!("{op:?}");
+        // **The debug check's own list, and only in a debug build**: collecting it in release would be
+        // a `Vec` and a `String` per operation for a check that does not exist there.
+        #[cfg(debug_assertions)]
+        {
+            let mut declared = Vec::new();
+            op.each_operand(|value| declared.push(value));
+            self.operands = declared;
+            self.encoded = format!("{op:?}");
+        }
         match op {
             // `mfence`: `0F AE F0`. Three bytes, and the only instruction this compiler emits that
             // touches no register at all - which is why it appears in neither `defined` nor
@@ -1622,9 +1636,13 @@ impl Encoder<'_> {
         // `Op::operands` ends its live range here, the allocator is free to hand its register to the
         // destination, and the instruction reads from wherever the destination landed. Five times in
         // this back end, every time found by reading code - this makes it a test's job instead.
+        // **In a `cfg` block, not only in `debug_assert!`**: the macro type-checks its arguments even
+        // when it compiles to nothing, so a field that exists only in debug builds needs the whole
+        // assertion to exist only in debug builds (`M184`'s E0425, learned again).
+        #[cfg(debug_assertions)]
         debug_assert!(
             self.operands.contains(&value),
-            "an operation reads v{} and did not declare it in `Op::operands`: {}",
+            "an operation reads v{} and did not declare it in `each_operand`: {}",
             value.0,
             self.encoded
         );
