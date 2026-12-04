@@ -488,7 +488,15 @@ impl Op {
     }
 
     /// The virtual registers this operation reads, in order.
-    pub(crate) fn operands(&self) -> Vec<VReg> {
+    /// **Walk the values this operation reads**, the machine-layer twin of `cir::Inst::each_operand`
+    /// and for the same reason: `operands()` builds a `Vec`, and the allocator asks every operation
+    /// several times - for its uses, its definitions, its live range - so a vector apiece was the
+    /// largest single cost in `regalloc` (`M197`: 1 157 allocations per function, 30% of the compile).
+    ///
+    /// The comments below are the ones `operands()` carried, kept where the fact is: an operand the
+    /// allocator does not know about ends its live range at that instruction, and the register is
+    /// handed to whatever the operation *defines*.
+    pub(crate) fn each_operand(&self, mut visit: impl FnMut(VReg)) {
         match self {
             Op::Const { .. }
             | Op::Incoming { .. }
@@ -497,15 +505,16 @@ impl Op {
             | Op::ThreadAddress { .. }
             | Op::LoadLocal { .. }
             | Op::Fence
-            | Op::StackMark { .. } => Vec::new(),
-            // The offset is a register the read *uses*, and leaving it out is the mistake the
-            // `AtomicCas` note below records: an operand the allocator does not know about ends its
-            // live range here, and the register is handed to `dst` - a read from wherever the
+            | Op::StackMark { .. }
+            | Op::FloatConst { .. }
+            | Op::VaStart { .. } => {}
+            // The offset is a register the read *uses*: an operand the allocator does not know about
+            // ends its live range here, and the register is handed to `dst` - a read from wherever the
             // destination landed.
-            Op::SegmentRead { base, .. } => vec![*base],
+            Op::SegmentRead { base, .. } => visit(*base),
             // The size is computed at run time and read here; the address it produces is `dst`.
-            Op::StackAlloc { size, .. } => vec![*size],
-            Op::StackRestore { mark } => vec![*mark],
+            Op::StackAlloc { size, .. } => visit(*size),
+            Op::StackRestore { mark } => visit(*mark),
             Op::AtomicCas {
                 pointer,
                 expected,
@@ -517,40 +526,46 @@ impl Op {
                 // the loop compared the value it had just read with itself, which always looked like
                 // a successful swap. Single-threaded that is invisible, because the first swap *does*
                 // succeed; two threads lost half their increments.
-                let mut read = vec![];
-                read.extend(pointer.register());
-                read.extend(expected.register());
-                read.extend(desired.register());
-                read
+                for value in [pointer, expected, desired] {
+                    if let Some(register) = value.register() {
+                        visit(register);
+                    }
+                }
             }
-            Op::StoreLocal { src, .. } => vec![*src],
-            Op::LoadMemory { base, .. } => vec![*base],
-            Op::StoreMemory { base, src, .. } => vec![*base, *src],
-            Op::Binary { left, right, .. } | Op::Compare { left, right, .. } => {
-                let mut read = vec![*left];
-                read.extend(right.register());
-                read
+            Op::StoreLocal { src, .. } => visit(*src),
+            Op::LoadMemory { base, .. } | Op::LoadFloat { base, .. } => visit(*base),
+            Op::StoreMemory { base, src, .. } | Op::StoreFloat { base, src, .. } => {
+                visit(*base);
+                visit(*src);
+            }
+            Op::Binary { left, right, .. }
+            | Op::Compare { left, right, .. }
+            | Op::Shift { left, right, .. } => {
+                visit(*left);
+                if let Some(register) = right.register() {
+                    visit(register);
+                }
             }
             Op::Divide { left, right, .. }
             | Op::FloatBinary { left, right, .. }
-            | Op::FloatCompare { left, right, .. } => vec![*left, *right],
-            Op::Shift { left, right, .. } => {
-                let mut read = vec![*left];
-                read.extend(right.register());
-                read
+            | Op::FloatCompare { left, right, .. } => {
+                visit(*left);
+                visit(*right);
             }
-            Op::LoadFloat { base, .. } => vec![*base],
-            Op::StoreFloat { base, src, .. } => vec![*base, *src],
-            Op::FloatConvert { src, .. } => vec![*src],
-            Op::FloatConst { .. } => Vec::new(),
-            Op::VaArg { list, .. } => vec![*list],
-            Op::VaStart { .. } => Vec::new(),
-            Op::Unary { src, .. } | Op::Canonical { src, .. } => vec![*src],
-            Op::Call { args, .. } => args.clone(),
+            Op::FloatConvert { src, .. }
+            | Op::Unary { src, .. }
+            | Op::Canonical { src, .. }
+            | Op::VaArg { list: src, .. } => visit(*src),
+            Op::Call { args, .. } => {
+                for arg in args {
+                    visit(*arg);
+                }
+            }
             Op::CallIndirect { callee, args, .. } => {
-                let mut operands = vec![*callee];
-                operands.extend(args.iter().copied());
-                operands
+                visit(*callee);
+                for arg in args {
+                    visit(*arg);
+                }
             }
         }
     }
@@ -1180,7 +1195,12 @@ mod tests {
             signed: true,
         };
         assert_eq!(add.defined(), Some(VReg(2)));
-        assert_eq!(add.operands(), vec![VReg(0), VReg(1)]);
+        // **Collected here rather than by an accessor on `Op`**: the allocator walks operands now, and
+        // keeping a `Vec`-returning `operands()` alive for two assertions would be an interface kept for
+        // its only caller (`M198`).
+        let mut read = Vec::new();
+        add.each_operand(|value| read.push(value));
+        assert_eq!(read, vec![VReg(0), VReg(1)]);
         let store = Op::StoreMemory {
             base: VReg(3),
             offset: 0,
@@ -1188,7 +1208,9 @@ mod tests {
             size: 8,
         };
         assert_eq!(store.defined(), None);
-        assert_eq!(store.operands(), vec![VReg(3), VReg(4)]);
+        let mut read = Vec::new();
+        store.each_operand(|value| read.push(value));
+        assert_eq!(read, vec![VReg(3), VReg(4)]);
     }
 
     /// The address-to-line table, held to the three things a map needs: every entry points inside

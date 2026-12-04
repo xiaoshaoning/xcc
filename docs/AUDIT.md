@@ -786,6 +786,39 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M198 - 2026-12-01 - the machine layer had the same list, and the ratchet read it backwards
+
+`M197` found `regalloc` at 1 157 allocations per function and went to look at its own data structures. What
+it found first was a shared helper again, one layer down: **`Op::operands()`**, the *machine* instruction's
+operand list, returning `Vec<VReg>` - and `regalloc` calls it three times per operation (uses, definitions,
+live range), with the encoder calling it once more for its debug check.
+
+`Op::each_operand` is the machine-layer twin of `cir::Inst::each_operand`, and the four call sites use it.
+The `Vec`-returning version is **gone**, and the two tests that asserted an operand list collect it through
+the walk - an accessor kept for two assertions would be an interface kept for its only caller.
+
+**Measured**, `sqlite3.c` at `--opt-level=2`:
+
+| | before | after |
+|---|---|---|
+| whole compile, allocations | 10 040 487 | **9 500 081** |
+| back end | 4 831 539 | **4 291 133** |
+| `regalloc` alone | 2 967 737 | **2 434 496** |
+| `encode` | 1 328 867 | 1 321 702 |
+| ratchet, thirty blocks | 7 131 | **6 861** |
+| ratchet, 200 statements | 9 937 | **7 934** |
+
+**The ratchet's two shapes read backwards from `M196`, and that is the check**: this cost is per *operation*,
+so the two-hundred-*statement* function dropped 20% and the thirty-*block* one barely moved - the exact
+inverse of the per-block fix one milestone earlier. Six fixes of one shape, and the gate has now
+distinguished per-instruction, per-block and per-operation costs with two shapes, without anybody deciding
+which it was before measuring.
+
+**What is left**: `regalloc` is still 2 434 496 - **26% of the compile and the largest single item** - and
+`M197` named what is in it: `Positions::new` builds `uses: Vec<BTreeSet<VReg>>` and
+`defined: Vec<BTreeSet<VReg>>`, a B-tree set per block with one insert per operand. That change touches the
+liveness fixpoint and is the next one, not this one.
+
 ### M197 - 2026-12-01 - the back end, split, and one function inside `regalloc` is 30% of the compile
 
 The back end was the only stage never split: 4 831 539 allocations, 48% of what is left after `M190`-`M196`.

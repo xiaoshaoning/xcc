@@ -396,9 +396,9 @@ impl Positions {
                 if let Some(dst) = op.defined() {
                     value_count = value_count.max(dst.0 as usize + 1);
                 }
-                for operand in op.operands() {
+                op.each_operand(|operand| {
                     value_count = value_count.max(operand.0 as usize + 1);
-                }
+                });
             }
             for operand in block.term.operands() {
                 value_count = value_count.max(operand.0 as usize + 1);
@@ -415,12 +415,14 @@ impl Positions {
                 let defined: HashSet<VReg> =
                     block.ops.iter().filter_map(|op| op.defined()).collect();
                 let mut uses: BTreeSet<VReg> = BTreeSet::new();
-                for operand in block
-                    .ops
-                    .iter()
-                    .flat_map(|op| op.operands())
-                    .chain(block.term.operands())
-                {
+                for op in &block.ops {
+                    op.each_operand(|operand| {
+                        if !defined.contains(&operand) {
+                            uses.insert(operand);
+                        }
+                    });
+                }
+                for operand in block.term.operands() {
                     if !defined.contains(&operand) {
                         uses.insert(operand);
                     }
@@ -505,9 +507,9 @@ impl Positions {
                 if let Some(dst) = op.defined() {
                     touch(dst, position, true, &mut intervals);
                 }
-                for operand in op.operands() {
+                op.each_operand(|operand| {
                     touch(operand, position, false, &mut intervals);
-                }
+                });
             }
             let terminator = self.block_start[index] + block.ops.len();
             for operand in block.term.operands() {

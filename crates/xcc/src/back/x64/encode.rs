@@ -517,7 +517,12 @@ impl Encoder<'_> {
     // ---------------------------------------------------------------- operations
 
     fn op(&mut self, op: &Op) {
-        self.operands = op.operands();
+        // **The debug check's own list.** It exists so a `debug_assert!` can ask whether an operation
+        // declared every value it reads; collecting it is fine here because the whole field is only
+        // filled when assertions are on.
+        let mut declared = Vec::new();
+        op.each_operand(|value| declared.push(value));
+        self.operands = declared;
         self.encoded = format!("{op:?}");
         match op {
             // `mfence`: `0F AE F0`. Three bytes, and the only instruction this compiler emits that
