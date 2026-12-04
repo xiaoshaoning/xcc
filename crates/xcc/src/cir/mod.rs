@@ -417,23 +417,18 @@ pub enum Inst {
 }
 
 impl Inst {
-    /// The values this instruction reads, in order: the same list [`used_values`] gives the
-    /// verifier, so a pass and the checker cannot disagree about what an operand is.
-    pub(crate) fn operands(&self) -> Vec<Value> {
-        used_values(self)
-    }
-
     /// **Walk the values this instruction reads without building a list of them.**
     ///
     /// The same match as [`Self::rewrite_values`], read-only, and the two are the same fact about an
     /// instruction - which operands it has - so a new instruction variant has to be added to both. That
     /// is one more place than ideal and one fewer than a second copy of the list would be.
     ///
-    /// It exists because the verifier walked `used_values(inst)` for every instruction of every function
-    /// after **every pass**, and `used_values` returns a `Vec`: one allocation per instruction per check,
-    /// six passes plus the front end, which measured as about **eight of `sqlite3.c`'s eighteen million
-    /// allocations** (`M191`, `M192`). Checking that the passes did not break anything should not cost
-    /// more than the passes.
+    /// It exists because six places walked `used_values(inst)` - which built a `Vec` - once per
+    /// instruction: the verifier's dominance check and its "is it defined" check, two of `mem2reg`'s
+    /// builders, `dce`'s use counter and the back end's, each measured in its turn (`M192`-`M195`).
+    /// Between them they were about **a third of `sqlite3.c`'s allocations**. Checking that the passes
+    /// did not break anything should not cost more than the passes, and with the collection gone
+    /// `used_values` itself went too: one traversal is left, this one.
     pub(crate) fn each_operand(&self, mut visit: impl FnMut(Value)) {
         match self {
             Inst::Load { address, .. } => visit(*address),
@@ -1890,14 +1885,6 @@ pub(crate) fn term_operands(term: &Term) -> Vec<Value> {
         }
         Term::Unreachable { .. } | Term::Trap { .. } => Vec::new(),
     }
-}
-
-/// Every value an instruction reads, in a fixed order: the verifier walks them, and a pass
-/// rewrites them, and both must agree on what "the operands" are.
-fn used_values(inst: &Inst) -> Vec<Value> {
-    let mut values = Vec::new();
-    inst.each_operand(|value| values.push(value));
-    values
 }
 
 #[cfg(test)]

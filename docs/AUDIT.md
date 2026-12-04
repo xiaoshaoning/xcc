@@ -786,6 +786,40 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M195 - 2026-12-01 - the sixth place, and the end of a traversal
+
+Reviewing `M194` meant asking what else called `Inst::operands()`, the helper that builds a `Vec` per
+instruction - and the answer was **one caller left, in the back end**: `lower.rs`'s `read_counts`, which is
+the same function as `dce`'s `use_counts` from `M193`, one layer down. It ran for every instruction of every
+function the back end lowered, so it was a `Vec` per instruction in the 42% of the compile that is the back
+end.
+
+Fixed the same way - `each_operand`, no collection - and that left `Inst::operands()` with **no callers at
+all**, so it and `used_values(inst)` are deleted. One traversal is left for an instruction's operands, and
+the compiler now rejects a new instruction variant in two places instead of three.
+
+**Measured**, `sqlite3.c` at `--opt-level=2`:
+
+| | before | after |
+|---|---|---|
+| back end, allocations | 5 171 984 | **4 877 639** |
+| whole compile, allocations | 11 028 395 | **10 734 049** |
+| ratchet, thirty blocks | 8 721 | **8 661** |
+| ratchet, 200 statements | 10 338 | **9 937** |
+
+The back end's drop (294 000) is a little under one per instruction (365 575) because the `Vec` was not
+allocated for instructions with no operands, which is most of the `Const` ones.
+
+**The time was not measured usefully** and the entry says so rather than quoting the noise: the same
+command gave 3 678 ms and 5 138 ms minutes apart, against 2 903-3 046 ms before the change, with an
+antivirus toggled in between. A duration that moves by 40% between two runs of the same binary is not a
+measurement of the change; the allocation counts are.
+
+**Six places, three milestones, one defect**: the verifier's dominance walk (`M192`), two `mem2reg`
+builders and `dce`'s counter (`M193`), the verifier's "is it defined" walk (`M194`), and the back end's use
+counter (`M195`). Each was found by asking where the previous one's helper was still called, and the last
+one ended with the helper deleted - which is what a category measurement is supposed to do.
+
 ### M194 - 2026-12-01 - the verifier was still most of every pass, in its other half
 
 `M193` left the pass rows unexplained: `mem2reg` 1.37 M, `dce` 785 k. The obvious way to separate a pass

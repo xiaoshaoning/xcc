@@ -454,9 +454,11 @@ impl FunctionLowering<'_> {
         };
         for block in &func.blocks {
             for inst in &block.insts {
-                for operand in inst.operands() {
-                    count(operand, &mut counts);
-                }
+                // **Walked, not collected** - the same defect `M193` fixed in `dce`'s copy of this
+                // function, one layer down: `operands()` builds a `Vec` per instruction, and this runs
+                // once for every instruction of every function in the back end. It was the last caller
+                // of `Inst::operands()`, which is why that and `used_values` are gone.
+                inst.each_operand(|operand| count(operand, &mut counts));
             }
             if let Some(term) = &block.term {
                 for operand in crate::cir::term_operands(term) {
