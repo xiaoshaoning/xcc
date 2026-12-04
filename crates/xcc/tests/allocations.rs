@@ -105,16 +105,15 @@ const MANY_BLOCKS: &str = "int f(int a, int b, int c) {
 int main(void) { return f(1, 2, 3); }
 ";
 
-/// **10 287 measured** (11 595 before `M192` stopped the verifier allocating a `Vec` per instruction
-/// it checked, which is seven of those per instruction per compile) and then 10 287 after the two builders
-/// that walked `operands()` by collecting it (`M193`), and 11 608 before `M172` turned
-/// `mem2reg`'s per-block maps into `Vec`s - a
-/// difference of thirteen allocations, which was the surprise: the per-block collections are 0.1% of
-/// what a thirty-block function costs, so *they* were never where `M171`'s nine million lived. The
-/// ceiling is 8% above the measurement, which is what makes it a per-*statement* regression guard and
-/// **not** a guard on the per-block shape it was written for - thirteen allocations would disappear
-/// inside that headroom. The comment on the assertion says so: a gate must not name a cost it cannot
-/// see.
+/// **10 287 measured**, and the history is the point: 11 608 before `M172` turned `mem2reg`'s per-block
+/// maps into `Vec`s (a difference of **thirteen** allocations, which was the surprise - the per-block
+/// collections are 0.1% of a thirty-block function, so *they* were never where `M171`'s nine million
+/// lived), 11 595 after, **10 777 when `M192` stopped the verifier collecting a `Vec` per instruction**,
+/// and **10 287 when `M193` did the same to the three builders that collected `operands()`**. The ceiling
+/// is 2% above the last of those - it was 8% before, because that is what the number looked like then -
+/// and it is a per-*statement* guard: a per-block map costs thirteen allocations, which fits inside any
+/// headroom this file carries. The assertion's message says so, because a gate must not name a cost it
+/// cannot see.
 const MOST_FOR_MANY_BLOCKS: u64 = 10_500;
 
 /// **15 544 measured**, with the headroom the other ceilings carry.

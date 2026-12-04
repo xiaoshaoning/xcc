@@ -789,8 +789,8 @@ oracle 19/0; fmt and clippy clean.
 ### M193 - 2026-12-01 - the same defect three more times, and a quarter of the compile's allocations gone
 
 `M192` fixed the verifier. The obvious question was where else `operands()` - which builds a `Vec` per
-instruction - was being called, and the answer was **four places in the pass pipeline**: two in `mem2reg`'s
-prologue and one in `dce`'s use counter. Measured by splitting `mem2reg`'s prologue with the shared counter
+instruction - was being called, and the answer was **three places**: two in `mem2reg`'s prologue and one in
+`dce`'s use counter. Measured by splitting `mem2reg`'s prologue with the shared counter
 over `sqlite3.c`:
 
 | | allocations | per function | per value |
@@ -799,9 +799,10 @@ over `sqlite3.c`:
 | `address_chains(func)` | 4 825 | 2 | 0.01 |
 | `escaping_slots(func, chains)` - likewise from `operands()` | 494 153 | 193 | 0.81 |
 
-**0.84 allocations per value is not growth, it is one `Vec` per instruction**: 606 335 values and a
-comparable number of instructions in `sqlite3.c`, and each instruction's operand list was collected and
-thrown away. The fix is the same walk as `M192`, in all three places - `escaping_slots` needs an operand's
+**0.84 allocations per value is not growth, it is one `Vec` per instruction**: `sqlite3.c` has 606 335
+values and 365 575 instructions (both measured), so 508 796 allocations is **1.39 per instruction** - one
+for the collected operand list, and the rest the set's own growth as it fills. The mechanism is the
+collection; the arithmetic says how much of the total it is. The fix is the same walk as `M192`, in all three places - `escaping_slots` needs an operand's
 *position* (a store's address is its first), and the walk visits in order, so the index is counted locally
 rather than collected.
 
@@ -818,10 +819,10 @@ rather than collected.
 | ratchet, thirty blocks | 11 595 | **10 287** |
 | ratchet, 200 statements | 23 573 | **15 544** |
 
-**The four rows of the pass table move together, and that is not a coincidence to be proud of**: each pass's
-row is `checked`, so it contains the *verifier* as well as the pass, and `M192`'s fix is in every row while
-`M193`'s is only in three. The rows that dropped most are the ones whose own code was collecting operand
-lists.
+**Every row of the pass table moved, and that is worth being suspicious of**: each row is `checked`, so it
+contains the *verifier* as well as the pass, and `M192`'s fix is in every row while `M193`'s is only in
+three. The rows that dropped most - `mem2reg` by half, `dce` by 60% - are the ones whose own code was
+collecting operand lists, which is the check that the two changes are being told apart correctly.
 
 **The time is the number to be careful with.** 4 114 ms was measured this morning on this machine with the
 same method, and 3 160 twice now - but a duration is a property of the machine (`M168`), and the machine has
