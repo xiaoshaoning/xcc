@@ -786,6 +786,35 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M197 - 2026-12-01 - the back end, split, and one function inside `regalloc` is 30% of the compile
+
+The back end was the only stage never split: 4 831 539 allocations, 48% of what is left after `M190`-`M196`.
+Counting its three seams - lowering, the data section, and `coff::assemble` - and the two inside `assemble`:
+
+| stage | allocations | share of the back end |
+|---|---|---|
+| `coff::assemble` | 4 314 403 | 89% |
+| - `regalloc::allocate`, once per function | **2 967 737** | **61%** |
+| - `encode::function`, once per function | 1 328 867 | 27% |
+| - the object's own bookkeeping | ~17 799 | 0.4% |
+| lowering, once per function | 468 080 | 10% |
+| the data section | 3 628 | 0.1% |
+
+**`regalloc` is 1 157 allocations per function, and 30% of the whole compile** - more than the entire pass
+pipeline (1 739 599 after `M196`). It is the largest single remaining cost in this compiler, and unlike
+everything found since `M192` it is not a shared helper: it is one function's own data structures.
+
+**What those structures are**, from reading it after the measurement: `Positions::new` builds
+`uses: Vec<BTreeSet<VReg>>` and `defined: Vec<BTreeSet<VReg>>` - a **B-tree set per block**, one insert per
+operand, and a B-tree node costs an allocation when it splits. That is the same shape `M172` found in
+`mem2reg`'s per-block maps and replaced with `Vec`s indexed by block id, and the same shape as the operand
+lists of `M192`-`M195`: a collection whose *element count* is known from the block, built as a tree.
+
+**Not changed here**, and deliberately: the next step is to replace those two sets with something dense - a
+`Vec<bool>` per block is the obvious candidate - but the change touches the liveness fixpoint, and the
+measurement above is what says whether it is worth it. 2.97 million allocations is 30% of the compile, so it
+is.
+
 ### M196 - 2026-12-01 - the same defect in the control-flow direction, and a shape that proved it
 
 `mem2reg` was the largest remaining pass row, so it was split into its own phases:
