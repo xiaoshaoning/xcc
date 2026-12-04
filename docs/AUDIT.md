@@ -802,16 +802,22 @@ stages were counted with the shared counter, over `sqlite3.c`'s 2 564 functions:
 | finding the slots | 4 111 | 2 | 0% |
 | **sum** | **1 533 769** | | |
 
-The pass's own row says **2 738 071**. The difference - **1 204 302, or 44% of the row** - is not the pass at
-all: it is `checked`, which runs the pass and then **the verifier**. So the largest single item in the pass
-pipeline's allocations was the thing checking the passes, and the attribution question "which collection"
-had an answer one layer up.
+The pass's own row says **2 738 071**. The difference - **1 204 302, or 44% of the row** - is not the pass
+at all: it is `checked`, which runs the pass and then **the verifier**. That attribution is an inference
+from two measurements rather than a measurement: the phases cover all of `run`, `checked` is `run` plus
+`verified`, and the same gap appears in the front-end check at the same size (`M190`'s review measured
+1 309 064 over the same 2 564 functions, 502 per function against 470 here). Three numbers agreeing on a
+cause the code states is enough to act on, and not enough to stop checking.
 
 **And the verifier's allocation is per instruction**, by construction: its dominance check walks
-`for used in used_values(inst)`, and `used_values` returns a `Vec` - one allocation per instruction, and the
-verifier runs after **each of six passes** plus once for the front end. At roughly a million CIR
-instructions in `sqlite3.c` that is about **seven allocations per instruction for checking**, against
-eighteen million for the whole compile.
+`for used in used_values(inst)`, and `used_values` returns a `Vec`.
+
+**The instruction count was written here as "roughly a million" and it is 365 575** - measured by counting
+the `cir` half of `sqlite3.c`'s own explanation, which is the same code the passes see. So one check costs
+**3.3 allocations per instruction**, and with six passes plus the front end that is about twenty-three per
+instruction and some eight million of the compile's eighteen - against a sentence that claimed seven and
+implied the instruction count was known. It was not; it was assumed, which is the same mistake `M189`'s
+per-value coefficient made, and it was found the same way.
 
 **The next change is therefore named and cheap**: an `Inst::each_operand` visitor - the same match as
 `rewrite_values` already has - with `used_values` implemented on top of it, so the verifier can walk operands
