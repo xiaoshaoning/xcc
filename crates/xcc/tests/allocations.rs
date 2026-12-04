@@ -115,14 +115,14 @@ int main(void) { return f(1, 2, 3); }
 /// and it is a per-*statement* guard: a per-block map costs thirteen allocations, which fits inside any
 /// headroom this file carries. The assertion's message says so, because a gate must not name a cost it
 /// cannot see.
-const MOST_FOR_MANY_BLOCKS: u64 = 8_800;
+const MOST_FOR_MANY_BLOCKS: u64 = 7_300;
 
 /// **9 937 measured**, with the headroom the other ceilings carry. The history is the same shape as the
 /// thirty-block one and tells the same story: 23 573 (its first measurement), 18 353 when the verifier
 /// stopped collecting an operand list per instruction (`M192`), 15 544 when the passes' own builders did
 /// (`M193`), and 10 338 when the verifier's *other* half - the "is it defined" walk - stopped doing it
 /// too (`M194`). Four measurements of one defect's removal, one per place it was hiding.
-const MOST_FOR_A_LONG_FUNCTION: u64 = 10_200;
+const MOST_FOR_A_LONG_FUNCTION: u64 = 10_150;
 
 /// **One test, not three.** The counting allocator sees every thread, and `cargo test` runs test
 /// functions in parallel - so two of them measure each other, and the first version of this file

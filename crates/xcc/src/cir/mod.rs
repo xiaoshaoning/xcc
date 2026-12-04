@@ -1744,7 +1744,7 @@ impl Func {
                 continue;
             }
             live[block.0 as usize] = true;
-            stack.extend(self.successors(block));
+            self.each_successor(block, |successor| stack.push(successor));
         }
         live
     }
@@ -1765,9 +1765,19 @@ impl Func {
             }
             visited[block.0 as usize] = true;
             stack.push((block, true));
-            for successor in self.successors(block).into_iter().rev() {
-                if !visited[successor.0 as usize] {
-                    stack.push((successor, false));
+            // **Reversed, because the walk pops from the stack** - and two slots, because a block never
+            // has more than two successors; that is the whole reason this can avoid a `Vec`.
+            let mut two = [None, None];
+            let mut count = 0;
+            self.each_successor(block, |successor| {
+                two[count] = Some(successor);
+                count += 1;
+            });
+            for index in (0..count).rev() {
+                if let Some(successor) = two[index] {
+                    if !visited[successor.0 as usize] {
+                        stack.push((successor, false));
+                    }
                 }
             }
         }
@@ -1793,15 +1803,23 @@ impl Func {
         found
     }
 
-    pub(crate) fn successors(&self, block: Block) -> Vec<Block> {
+    /// **Walk the blocks this one can go to, without building a `Vec` of them.**
+    ///
+    /// A block has at most two successors, so the list was always one of three shapes - and as a `Vec`
+    /// it allocated on every call. `reachable_blocks` and `reverse_postorder` call this **once per
+    /// block**, and the verifier calls both on every check, so the dominator tree alone cost 65.8
+    /// allocations per function in `sqlite3.c` (`M196`). The same defect as `used_values`, in the
+    /// control-flow direction rather than the operand direction.
+    pub(crate) fn each_successor(&self, block: Block, mut visit: impl FnMut(Block)) {
         match self.blocks[block.0 as usize].term.as_ref() {
-            Some(Term::Jump { target, .. }) => vec![*target],
+            Some(Term::Jump { target, .. }) => visit(*target),
             Some(Term::Branch {
                 then, otherwise, ..
-            }) => vec![then.0, otherwise.0],
-            Some(Term::Return { .. } | Term::Unreachable { .. } | Term::Trap { .. }) | None => {
-                Vec::new()
+            }) => {
+                visit(then.0);
+                visit(otherwise.0);
             }
+            Some(Term::Return { .. } | Term::Unreachable { .. } | Term::Trap { .. }) | None => {}
         }
     }
 

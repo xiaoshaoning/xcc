@@ -786,6 +786,50 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M196 - 2026-12-01 - the same defect in the control-flow direction, and a shape that proved it
+
+`mem2reg` was the largest remaining pass row, so it was split into its own phases:
+
+| phase | allocations | per function |
+|---|---|---|
+| the dominator tree | 165 731 | **65.8** |
+| planning, per slot | 125 451 | 49.8 |
+| predecessors | 99 897 | 39.6 |
+| successors | 48 591 | 19.3 |
+| dominance frontiers | 42 119 | 16.7 |
+| the load/store index | 41 944 | 16.6 |
+| children of the tree | 26 371 | 10.5 |
+| apply | 25 860 | 10.3 |
+
+**No dominator**, unlike every previous round - the cost was spread over eight phases, which was the signal
+to stop looking at `mem2reg` and look at what all eight of them call. They call `Func::successors(block)`,
+which returned **`Vec<Block>`** and therefore allocated on every call, **once per block**, inside
+`reachable_blocks` and `reverse_postorder` - and the verifier calls both of those on **every check**. So the
+dominator tree's 65.8 per function was not the tree: it was the list of successors, built twenty times to be
+read once.
+
+`each_successor` replaces it, the codebase's own idiom by now (`each_operand`), and `reverse_postorder`
+keeps two `Option<Block>` slots instead of a list to reverse - a block never has more than two successors,
+which is the whole reason this can avoid a `Vec`.
+
+**Measured**, `sqlite3.c` at `--opt-level=2`:
+
+| | before | after |
+|---|---|---|
+| whole compile, allocations | 10 734 049 | **10 040 487** |
+| `mem2reg` | 890 523 | **752 251** |
+| `prune` / `truth` / `fold` / `dce` | 328 049 / 300 325 / 312 051 / 415 355 | **189 749 / 208 125 / 219 851 / 323 155** |
+| ratchet, thirty blocks | 8 661 | **7 131** |
+| ratchet, 200 statements | 9 937 | **9 937** |
+
+**The ratchet's two shapes are what make the attribution believable**: the thirty-block function dropped 18%
+and the two-hundred-*statement* one did not move **at all** - which is exactly what a per-*block* cost
+predicts and what a per-instruction one does not. The previous four milestones were all per instruction and
+showed the opposite pattern, so the gate has now been read in both directions.
+
+**And the passes' rows all moved**, because the verifier calls the two traversals on every check - which is
+also why this is a verifier fix that happens to be reported under `mem2reg`.
+
 ### M195 - 2026-12-01 - the sixth place, and the end of a traversal
 
 Reviewing `M194` meant asking what else called `Inst::operands()`, the helper that builds a `Vec` per
