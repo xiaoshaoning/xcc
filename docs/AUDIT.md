@@ -786,6 +786,52 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M193 - 2026-12-01 - the same defect three more times, and a quarter of the compile's allocations gone
+
+`M192` fixed the verifier. The obvious question was where else `operands()` - which builds a `Vec` per
+instruction - was being called, and the answer was **four places in the pass pipeline**: two in `mem2reg`'s
+prologue and one in `dce`'s use counter. Measured by splitting `mem2reg`'s prologue with the shared counter
+over `sqlite3.c`:
+
+| | allocations | per function | per value |
+|---|---|---|---|
+| `used_values(func)` - a `HashSet` built from `inst.operands()` | 508 796 | 198 | 0.84 |
+| `address_chains(func)` | 4 825 | 2 | 0.01 |
+| `escaping_slots(func, chains)` - likewise from `operands()` | 494 153 | 193 | 0.81 |
+
+**0.84 allocations per value is not growth, it is one `Vec` per instruction**: 606 335 values and a
+comparable number of instructions in `sqlite3.c`, and each instruction's operand list was collected and
+thrown away. The fix is the same walk as `M192`, in all three places - `escaping_slots` needs an operand's
+*position* (a store's address is its first), and the walk visits in order, so the index is counted locally
+rather than collected.
+
+**Measured**, `sqlite3.c` at `--opt-level=2`:
+
+| | before | after |
+|---|---|---|
+| whole compile, allocations | 18 165 721 | **13 838 933** (-23.8%) |
+| passes, allocations | 9 690 734 | **5 374 386** (-45%) |
+| `mem2reg` | 2 738 071 | **1 372 639** |
+| `dce` | 2 040 388 | **785 027** |
+| `prune` / `truth` / `fold` | 1 361 713 / 1 171 665 / 1 023 352 | 879 451 / 767 652 / 697 163 |
+| compile time, `--time-report` | 4 114 ms | **3 160-3 165 ms** |
+| ratchet, thirty blocks | 11 595 | **10 287** |
+| ratchet, 200 statements | 23 573 | **15 544** |
+
+**The four rows of the pass table move together, and that is not a coincidence to be proud of**: each pass's
+row is `checked`, so it contains the *verifier* as well as the pass, and `M192`'s fix is in every row while
+`M193`'s is only in three. The rows that dropped most are the ones whose own code was collecting operand
+lists.
+
+**The time is the number to be careful with.** 4 114 ms was measured this morning on this machine with the
+same method, and 3 160 twice now - but a duration is a property of the machine (`M168`), and the machine has
+had an antivirus switched off and on since. What is *not* in doubt is the allocation count: it is a property
+of the code, it is what the ratchet gates, and it fell by a quarter.
+
+The ratchet's ceilings came down with it - `10 287` and `15 544` against `10 500` and `16 300` - and its two
+small programs did not move at all, which is `M192`'s lesson repeating: what changed is per instruction, and
+only the shapes with many instructions can see it.
+
 ### M192 - 2026-12-01 - the verifier stopped allocating for every instruction it checked
 
 `M191` named the change and its prize: the verifier walked `used_values(inst)` for every instruction after

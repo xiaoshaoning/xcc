@@ -60,9 +60,12 @@ fn use_counts(func: &Func) -> HashMap<Value, usize> {
     let mut counts: HashMap<Value, usize> = HashMap::new();
     for block in &func.blocks {
         for inst in &block.insts {
-            for operand in inst.operands() {
+            // Walked, not collected: `operands()` builds a `Vec` per instruction, and this is the
+            // count of every use in the function (`M193`). The last caller of `operands()` in the pass
+            // pipeline was this one.
+            inst.each_operand(|operand| {
                 *counts.entry(operand).or_default() += 1;
-            }
+            });
         }
         if let Some(term) = &block.term {
             for operand in super::super::term_operands(term) {

@@ -392,7 +392,12 @@ fn used_values(func: &Func) -> HashSet<Value> {
     let mut used: HashSet<Value> = HashSet::new();
     for block in &func.blocks {
         for inst in &block.insts {
-            used.extend(inst.operands());
+            // **Walked, not collected**: `operands()` builds a `Vec` per instruction, and this loop
+            // runs once per instruction of every function - 508 796 allocations in `sqlite3.c` alone,
+            // the largest single item left in the pass's prologue (`M193`).
+            inst.each_operand(|value| {
+                used.insert(value);
+            });
         }
         if let Some(term) = &block.term {
             used.extend(super::super::term_operands(term));
@@ -436,20 +441,26 @@ fn escaping_slots(func: &Func, chains: &HashMap<Value, Value>) -> HashSet<Value>
             // address (its first operand), or the bitcast that continues the chain. A store's
             // *value* is not one of them - `int *p; p = &literal;` puts the address where someone
             // else can read it.
-            for (at, value) in inst.operands().iter().enumerate() {
-                let Some(slot) = chains.get(value).copied() else {
-                    continue;
+            // The operand's **position** is what tells a store's address from its value, and the walk
+            // visits in order, so the index is counted here rather than collected - one `Vec` per
+            // instruction was 494 153 allocations in `sqlite3.c` (`M193`).
+            let mut at = 0;
+            inst.each_operand(|value| {
+                let position = at;
+                at += 1;
+                let Some(slot) = chains.get(&value).copied() else {
+                    return;
                 };
                 let fine = match inst {
                     Inst::Load { .. } => true,
-                    Inst::Store { .. } => at == 0,
+                    Inst::Store { .. } => position == 0,
                     Inst::Convert { result, .. } => chains.get(result).copied() == Some(slot),
                     _ => false,
                 };
                 if !fine {
                     escaped.insert(slot);
                 }
-            }
+            });
         }
         // A block's *terminator* is a use too, and it is the one this check used to miss: a
         // conditional expression whose arm is a local's address - `int *p = c ? &x : 0;` - threads

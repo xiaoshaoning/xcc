@@ -105,8 +105,9 @@ const MANY_BLOCKS: &str = "int f(int a, int b, int c) {
 int main(void) { return f(1, 2, 3); }
 ";
 
-/// **10 777 measured** (`11 595` before `M192` stopped the verifier allocating a `Vec` per instruction
-/// it checked, which is seven of those per instruction per compile), and 11 608 before `M172` turned
+/// **10 287 measured** (11 595 before `M192` stopped the verifier allocating a `Vec` per instruction
+/// it checked, which is seven of those per instruction per compile) and then 10 287 after the two builders
+/// that walked `operands()` by collecting it (`M193`), and 11 608 before `M172` turned
 /// `mem2reg`'s per-block maps into `Vec`s - a
 /// difference of thirteen allocations, which was the surprise: the per-block collections are 0.1% of
 /// what a thirty-block function costs, so *they* were never where `M171`'s nine million lived. The
@@ -114,10 +115,10 @@ int main(void) { return f(1, 2, 3); }
 /// **not** a guard on the per-block shape it was written for - thirteen allocations would disappear
 /// inside that headroom. The comment on the assertion says so: a gate must not name a cost it cannot
 /// see.
-const MOST_FOR_MANY_BLOCKS: u64 = 11_600;
+const MOST_FOR_MANY_BLOCKS: u64 = 10_500;
 
-/// **19 500 measured**, with the headroom the other ceilings carry.
-const MOST_FOR_A_LONG_FUNCTION: u64 = 19_500;
+/// **15 544 measured**, with the headroom the other ceilings carry.
+const MOST_FOR_A_LONG_FUNCTION: u64 = 16_300;
 
 /// **One test, not three.** The counting allocator sees every thread, and `cargo test` runs test
 /// functions in parallel - so two of them measure each other, and the first version of this file
