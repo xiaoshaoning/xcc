@@ -1278,12 +1278,20 @@ impl Func {
                 }
             }
         }
+        // **One vector for the whole function**, refilled per block: `flat_map(Inst::operands)`
+        // collected a `Vec` per instruction, and this loop is the other half of the verifier's cost -
+        // `M192` fixed the dominance walk and left this one, so the check stayed at 56-97% of every
+        // pass's row (`M194`).
+        let mut uses: Vec<Value> = Vec::new();
         for block in &self.blocks {
-            let mut uses: Vec<Value> = block.insts.iter().flat_map(Inst::operands).collect();
+            uses.clear();
+            for inst in &block.insts {
+                inst.each_operand(|value| uses.push(value));
+            }
             if let Some(term) = &block.term {
                 uses.extend(term_operands(term));
             }
-            for value in uses {
+            for value in &uses {
                 if !defined.get(value.0 as usize).copied().unwrap_or(false) {
                     return Err(Broken::new(format!(
                         "v{} is used but no instruction defines it",

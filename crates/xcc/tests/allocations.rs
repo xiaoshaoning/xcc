@@ -109,15 +109,19 @@ int main(void) { return f(1, 2, 3); }
 /// maps into `Vec`s (a difference of **thirteen** allocations, which was the surprise - the per-block
 /// collections are 0.1% of a thirty-block function, so *they* were never where `M171`'s nine million
 /// lived), 11 595 after, **10 777 when `M192` stopped the verifier collecting a `Vec` per instruction**,
-/// and **10 287 when `M193` did the same to the three builders that collected `operands()`**. The ceiling
-/// is 2% above the last of those - it was 8% before, because that is what the number looked like then -
+/// **10 287 when `M193` did the same to the three builders that collected `operands()`**, and **8 721 when
+/// `M194` found the verifier's second half doing it too**. The ceiling is 2% above the last of those - it was 8% before, because that is what the number looked like then -
 /// and it is a per-*statement* guard: a per-block map costs thirteen allocations, which fits inside any
 /// headroom this file carries. The assertion's message says so, because a gate must not name a cost it
 /// cannot see.
-const MOST_FOR_MANY_BLOCKS: u64 = 10_500;
+const MOST_FOR_MANY_BLOCKS: u64 = 8_900;
 
-/// **15 544 measured**, with the headroom the other ceilings carry.
-const MOST_FOR_A_LONG_FUNCTION: u64 = 16_300;
+/// **10 338 measured**, with the headroom the other ceilings carry. The history is the same shape as the
+/// thirty-block one and tells the same story: 23 573 (its first measurement), 18 353 when the verifier
+/// stopped collecting an operand list per instruction (`M192`), 15 544 when the passes' own builders did
+/// (`M193`), and 10 338 when the verifier's *other* half - the "is it defined" walk - stopped doing it
+/// too (`M194`). Four measurements of one defect's removal, one per place it was hiding.
+const MOST_FOR_A_LONG_FUNCTION: u64 = 10_600;
 
 /// **One test, not three.** The counting allocator sees every thread, and `cargo test` runs test
 /// functions in parallel - so two of them measure each other, and the first version of this file

@@ -786,6 +786,56 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M194 - 2026-12-01 - the verifier was still most of every pass, in its other half
+
+`M193` left the pass rows unexplained: `mem2reg` 1.37 M, `dce` 785 k. The obvious way to separate a pass
+from its check was to measure both, so `checked` was split - run, then verify - and printed per pass:
+
+| pass | the pass itself | the verifier | verifier's share |
+|---|---|---|---|
+| `dce` | 132 375 | 640 274 | **83%** |
+| `fold` | 31 149 | 655 543 | **95%** |
+| `mem2reg` | 593 649 | 751 531 | **56%** |
+| `prune` | 53 039 | 812 126 | **94%** |
+| `truth` | 18 984 | 737 021 | **97%** |
+
+So `M192` had removed **one** of the verifier's per-instruction allocations, not the last of them. `verify`
+has two walks over every instruction: the dominance check - which `M192` fixed - and, earlier, the "every
+value used must be one a block defines" check, which built a `Vec<Value>` per block with
+
+```rust
+let mut uses: Vec<Value> = block.insts.iter().flat_map(Inst::operands).collect();
+```
+
+and `Inst::operands` builds a `Vec` per instruction, so the `flat_map` collected one per instruction and
+then flattened them. Same defect, one function above the one that was fixed, and the split is what showed
+it: after `M192` the verifier was *still* 56-97% of every row, which is not what a fixed verifier looks
+like.
+
+The fix is the pattern `M192` established - one vector for the whole function, refilled per block from
+`each_operand`.
+
+**Measured**, `sqlite3.c` at `--opt-level=2`:
+
+| | before | after |
+|---|---|---|
+| passes, allocations | 5 374 386 | **2 563 848** |
+| `prune` / `truth` / `fold` | 879 451 / 767 652 / 697 163 | **328 049 / 300 325 / 312 051** |
+| `mem2reg` / `dce` | 1 372 639 / 785 027 | **890 523 / 415 355** |
+| whole compile, allocations | 13 838 933 | **11 028 395** |
+| ratchet, thirty blocks | 10 287 | **8 721** |
+| ratchet, 200 statements | 15 544 | **10 338** |
+| compile time | 3 160-3 165 ms | **2 903-3 046 ms** |
+
+The verifier is now about 275 000 allocations per pass - 107 per function - which is its per-function
+working set (`defined`, the dominator tree, reachability) and not a per-instruction cost. That is the shape a
+verifier should have.
+
+**Four measurements, one defect.** Over `M192`, `M193` and `M194` the same collection appeared in five
+places: the dominance walk, two `mem2reg` builders, `dce`'s use counter, and the "is it defined" walk. Each
+was found by the same instrument, and each time the previous fix made the next one visible - which is the
+argument for measuring a category rather than a symptom.
+
 ### M193 - 2026-12-01 - the same defect three more times, and a quarter of the compile's allocations gone
 
 `M192` fixed the verifier. The obvious question was where else `operands()` - which builds a `Vec` per

@@ -252,8 +252,19 @@ fn checked(
     by: &str,
     run: impl FnOnce(&mut Func) -> usize,
 ) -> Result<usize, Broken> {
+    let before = crate::allocations::now();
     let changed = run(func);
+    let ran = crate::allocations::now() - before;
+    let before = crate::allocations::now();
     verified(func, types, by)?;
+    if std::env::var("XCC_PASS_SPLIT").is_ok() {
+        eprintln!(
+            "SPLIT {} run {} verify {}",
+            by,
+            ran,
+            crate::allocations::now() - before
+        );
+    }
     Ok(changed)
 }
 
