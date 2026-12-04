@@ -1765,14 +1765,29 @@ impl Func {
             }
             visited[block.0 as usize] = true;
             stack.push((block, true));
-            // **Reversed, because the walk pops from the stack** - and two slots, because a block never
-            // has more than two successors; that is the whole reason this can avoid a `Vec`.
-            let mut two = [None, None];
-            let mut count = 0;
+            // **Reversed, because the walk pops from the stack** - and two slots, because a terminator
+            // has at most two targets (`Jump`, or `Branch`), which is the whole reason this can avoid a
+            // `Vec`.
+            //
+            // **`get_mut` rather than an index, and an `assert!` rather than a `debug_assert!`**: the
+            // first version wrote `two[count]`, which would have panicked - or, once `count` passed two,
+            // panicked in the loop below - on a *legitimate* compile the day a terminator with three
+            // successors appeared (`switch` is the obvious candidate). A compiler bug is worth a panic;
+            // a panic on valid source is not, so the bound is stated where it is relied on (`M181`'s
+            // lesson: an `expect` is a promise about a caller, and a promise needs a check at the seam).
+            let mut two: [Option<Block>; 2] = [None, None];
+            let mut count = 0usize;
             self.each_successor(block, |successor| {
-                two[count] = Some(successor);
+                if let Some(slot) = two.get_mut(count) {
+                    *slot = Some(successor);
+                }
                 count += 1;
             });
+            assert!(
+                count <= 2,
+                "a block with {count} successors needs a list here, not two slots: a terminator with \
+                 more than two targets cannot walk this way"
+            );
             for index in (0..count).rev() {
                 if let Some(successor) = two[index] {
                     if !visited[successor.0 as usize] {
