@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::diag::{Diagnostic, Span};
 use crate::intern::{Interner, Symbol};
-use crate::lex::{self, Prepared, TokenKind};
+use crate::lex::{self, Prepared, Token, TokenKind};
 use crate::options::{Budgets, Options, Stamp};
 use crate::source::SourceFile;
 
@@ -409,6 +409,7 @@ pub fn preprocess(source: &SourceFile, options: &Options, includes: &dyn Include
         pack: crate::types::Types::DEFAULT_PACK,
         pack_stack: Vec::new(),
         saved_macros: HashMap::new(),
+        lexed_files: HashMap::new(),
         pack_changes: Vec::new(),
         layout_attributes: Vec::new(),
         sites: Vec::new(),
@@ -595,6 +596,14 @@ struct Preprocessor<'a> {
     reported: HashSet<&'static str>,
     /// Files that said `#pragma once`.
     once: HashSet<String>,
+    /// **Each file's text and tokens, lexed once**, by resolved physical path.
+    ///
+    /// An include guard stops the *body* of a header from being read twice; it does not stop the file
+    /// from being read, copied, spliced and lexed again, and `sqlite3.c` includes 751 times - **587 ms**
+    /// of a 1.3-second preprocess (`M203`). What differs between two inclusions of one file is the
+    /// `file` index its spans carry, so the tokens are cached and that index is applied here. An
+    /// `Rc` rather than a clone, because a clone would be the cost the cache exists to avoid.
+    lexed_files: HashMap<String, std::rc::Rc<(SourceFile, Vec<Token>)>>,
     /// The file the token being read came from.
     current: u16,
     /// How many includes deep we are, for the budget.
@@ -643,6 +652,41 @@ impl Preprocessor<'_> {
             }
             Some(found) => found,
         };
+        // **A file already lexed, and this is the whole point of the cache**: the text, the line
+        // table and the tokens are reused; only the file index changes, and that is applied as each
+        // token enters the queue. The `Rc` is cloned, not its contents.
+        if let Some(cached) = self.lexed_files.get(&physical).cloned() {
+            let (source, tokens) = &*cached;
+            let file = if is_include {
+                let id = self.files.len() as u16;
+                self.files.push(FileEntry {
+                    physical,
+                    logical,
+                    source: source.clone(),
+                    line_offset: 0,
+                    last_line: 0,
+                });
+                id
+            } else {
+                0
+            };
+            for token in tokens.iter().rev() {
+                self.pending.push_front(Raw {
+                    token: PpToken {
+                        kind: token.kind,
+                        text: token.text,
+                        span: token.span.in_file(file),
+                        file,
+                        starts_line: token.starts_line,
+                        expansion: None,
+                    },
+                    hide: Vec::new(),
+                    spliced: false,
+                    invoked_at: None,
+                });
+            }
+            return;
+        }
         let source = SourceFile::new(physical.clone(), text);
         let prepared = Prepared::new(source.text());
         let lexed = lex::lex(&prepared, &physical, self.interner);
@@ -650,6 +694,9 @@ impl Preprocessor<'_> {
             self.diagnostics.extend(lexed.diagnostics);
             return;
         }
+        // **A copy for the cache, taken before the entry owns the originals.** A clone of the text and
+        // its line table, once per file - not once per inclusion, which is what it replaced.
+        let for_cache = is_include.then(|| (physical.clone(), source.clone()));
         let file = if is_include {
             let id = self.files.len() as u16;
             self.files.push(FileEntry {
@@ -688,6 +735,12 @@ impl Preprocessor<'_> {
             .collect();
         for raw in tokens.into_iter().rev() {
             self.pending.push_front(raw);
+        }
+        // **Stored after it worked**, not before: a file whose lexing produced diagnostics is not cached,
+        // so the diagnosis happens every time it is included rather than once and then silently.
+        if let Some((key, source)) = for_cache {
+            self.lexed_files
+                .insert(key, std::rc::Rc::new((source, lexed.tokens)));
         }
     }
 

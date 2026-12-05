@@ -786,6 +786,46 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M204 - 2026-12-01 - the include cache, and the duration that could not see it
+
+`M203` put the number at 587 ms for 751 inclusions and the fix in `PLAN.md` as 1a.1: cache the lexed tokens
+per physical path, apply the `file` index per inclusion. That is what this does - one `Rc<(SourceFile,
+Vec<Token>)>` per distinct file, cloned by reference count, with the index and the span's file applied as
+each token enters the queue.
+
+**It works, and the first measurement said it did not.** `xcc -E` went from 965 to 1 085 ms and `-c` from
+2 462 to 2 776 - inside the +/-60% this machine produces between runs of the *same* binary (`M203`'s own
+caveat). A 200 ms improvement is invisible in a one-second measurement that moves by six hundred. So the
+cache was instrumented instead of timed:
+
+| | |
+|---|---|
+| inclusions | 751 |
+| cache hits | **584** (78%) |
+| distinct files | 168 |
+| `includes.read`, the disk read and the text copy | **172 ms** |
+| `read_file` after the cache, per inclusion | **204 ms** |
+| the two together | **376 ms**, against 587 before |
+
+**210 ms saved, measured by the breakdown and not by the stopwatch** - and that is the entry's point. The
+gate this project keeps relearning: a duration is a property of the machine, so a change to one has to be
+measured by something that is not a duration, or it will be judged by noise. Here the instrument that
+decided it existed only because `M203` had built it.
+
+**What the 376 ms is made of now**, and it is two different things:
+
+- **172 ms is `Includes::read`** - the file is read from disk and copied *before* `read_file` is called, so
+  the cache cannot save it. The fix is to consult the cache **before** the read, which means keying it by the
+  candidate path the caller knows rather than the resolved one.
+- **204 ms is the per-inclusion bookkeeping** that remains: a `SourceFile` clone (text and line table) per
+  inclusion, and one `Raw` per token pushed onto the queue.
+
+Neither is in `PLAN.md` yet; both are named here with their sizes.
+
+**And one thing was checked because it could have been silent**: the cache is consulted for includes only
+(`is_include`), the root is never cached, and a file whose lexing produced diagnostics is **not** cached -
+so its diagnosis happens every time it is included rather than once and then silently.
+
 ### M203 - 2026-12-01 - the preprocessor's time is not where its allocations were
 
 `PLAN.md` said measure time before touching anything, because every number the preprocessor had was an
