@@ -816,6 +816,18 @@ all: a comparison is one instruction at either width.
 **Which is the honest accounting**: 400 bytes over the corpus and 9 272 over `sqlite3.c` for correctness of
 width, and the `extend` column is still unexplained and still 5.4x clang's.
 
+**The review found two things.** The first is a test the change did not have: `M185` pinned its arithmetic
+widths on the bytes, and this one changed a comparison's width without pinning either side. It has one now -
+`a_comparison_is_encoded_at_the_width_it_was_given`, over both widths, mutation-checked (forcing the width to
+8 fails it with "size 4: a `cmp` was encoded with `REX.W`"). The interesting failure is symmetric, which is why
+both sides are asserted: a 32-bit `cmp` where a 64-bit one was needed is *wrong*, not merely smaller.
+
+The second is the comparison that still widens: **`cmp_zero`**, used for a truth test (`if (x)`), is
+`prefix_w` unconditionally - and it is *correct*, because a value in a register is canonical and a 64-bit test
+against zero therefore answers the same question as a 32-bit one. But it is the same asymmetry one function
+away, and the reason it cannot be fixed the same way is worth recording: **a truth test is a `BlockTerm::Branch`
+whose condition carries no width either**. The next width to carry is that one.
+
 ### M212 - 2026-12-01 - the arithmetic column, split by mnemonic and width, and the site M185 missed
 
 `M211` left `arith` at 2 651 against `clang -O0`'s 757 unexplained. Split by mnemonic and operand width

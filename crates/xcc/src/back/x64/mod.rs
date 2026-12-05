@@ -1065,6 +1065,60 @@ mod tests {
         );
     }
 
+    /// **A comparison is encoded at the width it was given**, both sides of the boundary.
+    ///
+    /// `M212` found that neither integer comparison shape carried a width at all, so the encoder had to
+    /// assume 64 and every 32-bit comparison came out as `REX.W` - which is a byte, and which reads as
+    /// "these operands are 64-bit" when they are not (`M213`). The test pins both widths because the
+    /// interesting failure is symmetric: a 32-bit `cmp` for a 64-bit comparison is wrong, not just small.
+    #[test]
+    fn a_comparison_is_encoded_at_the_width_it_was_given() {
+        for (size, wide) in [(4u8, false), (8u8, true)] {
+            let block = MachineBlock {
+                ops: vec![Op::Compare {
+                    dst: VReg(2),
+                    op: crate::cir::CmpOp::Less,
+                    left: VReg(0),
+                    right: Operand::Value(VReg(1)),
+                    size,
+                    signed: true,
+                }],
+                spans: vec![Span::default()],
+                term: BlockTerm::Return(Some(VReg(2))),
+            };
+            let func = MachineFunction {
+                name: "f".to_owned(),
+                external: true,
+                frame_bytes: 0,
+                outgoing_slots: 0,
+                classes: vec![Class::Integer; 3],
+                returned: vec![VReg(2)],
+                param_count: 2,
+                makes_call: false,
+                variadic: false,
+                dynamic_stack: false,
+                blocks: vec![block],
+            };
+            let encoded = encode::function(&func, &regalloc::allocate(&func));
+            // `39 /r` is `cmp r/m, r`: the opcode, then a modrm with both fields in registers.
+            let at: Vec<usize> = (1..encoded.code.len().saturating_sub(1))
+                .filter(|index| encoded.code[*index] == 0x39 && encoded.code[index + 1] >= 0xC0)
+                .collect();
+            assert!(!at.is_empty(), "no `cmp` was encoded for size {size}");
+            for index in at {
+                // A `REX` byte is `0100WRXB`: bit 3 is `W`, and `0xF8` masks everything else off.
+                let prefixed = encoded.code[index - 1] & 0xF8 == 0x48;
+                assert_eq!(
+                    prefixed,
+                    wide,
+                    "size {size}: a `cmp` was encoded {} `REX.W`: {:02x?}",
+                    if prefixed { "with" } else { "without" },
+                    encoded.code
+                );
+            }
+        }
+    }
+
     /// **A 32-bit operation is encoded as a 32-bit operation**, and that is what makes the zero
     /// extension after it unnecessary: a write to a 32-bit register clears bits 32-63 by itself, so
     /// `canonicalise` has nothing left to do. It used to be the opposite - `add` with `REX.W`, then
