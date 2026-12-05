@@ -78,6 +78,49 @@ pub(crate) struct Encoded {
 
 /// `UWOP_PUSH_NONVOL`: `push r64`.
 pub(crate) const UWOP_PUSH_NONVOL: u8 = 0;
+/// **Why a register-to-register copy exists**, so that a count of them says which fix would remove them.
+///
+/// The census (`M209`) counts copies in a disassembly and cannot say why each is there; the encoder can, so
+/// the reason travels with the copy rather than being guessed from its neighbours (`M210`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+pub(crate) enum CopyReason {
+    /// The lowering asked for a copy: `Op::Canonical`, a conversion or a re-typed move.
+    Lowering,
+    /// A register the instruction set fixes, or an argument arriving in its ABI register.
+    Fixed,
+    /// An operation whose destination was not given its left operand's register.
+    Uncoalesced,
+    /// A value going to its home: a spill slot, or a result into the register it was given.
+    Home,
+    /// The frame pointer, a stack probe, or a stack allocation's bookkeeping.
+    Frame,
+}
+
+static COPIES: [std::sync::atomic::AtomicU64; 5] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+/// Print the accumulator, if the environment asked for it.
+pub fn report_copies() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if std::env::var("XCC_COPIES").is_err() {
+        return;
+    }
+    let names = ["lowering", "fixed", "uncoalesced", "home", "frame"];
+    let mut total = 0;
+    for (index, name) in names.iter().enumerate() {
+        let count = COPIES[index].load(Relaxed);
+        total += count;
+        eprintln!("COPIES {name} {count}");
+    }
+    eprintln!("COPIES every {total}");
+}
+
 /// A page: the unit Windows commits a thread's stack in, and how far a probe walks at a time.
 const PAGE: i32 = 0x1000;
 
@@ -276,7 +319,7 @@ pub(crate) fn function(func: &MachineFunction, allocation: &Allocation) -> Encod
                         );
                     } else {
                         let register = encoder.read(*value);
-                        encoder.mov_reg(Reg::RAX, register);
+                        encoder.mov_reg(Reg::RAX, register, CopyReason::Fixed);
                     }
                     encoder.release();
                 }
@@ -458,7 +501,7 @@ impl Encoder<'_> {
             // from - so `[rbp+off]` and `[rsp+off]` name the same location, and the offsets in this
             // file did not have to change. What changes is that `rsp` may move again: a
             // variable-length array's `sub rsp` leaves the frame where it was.
-            self.mov_reg(Reg::RBP, Reg::RSP);
+            self.mov_reg(Reg::RBP, Reg::RSP, CopyReason::Frame);
             // The unwinder reads this as "the frame pointer is `rbp`, and it points at offset zero of
             // the frame". Without it, a stack walk from inside a body that moved `rsp` would add back
             // only the prologue's amount and land in the wrong place.
@@ -504,7 +547,7 @@ impl Encoder<'_> {
         if self.frame_pointer {
             // Whatever the body allocated, the frame is where `rbp` says it is - which is what makes
             // the rest of this function readable from `rsp` again.
-            self.mov_reg(Reg::RSP, Reg::RBP);
+            self.mov_reg(Reg::RSP, Reg::RBP, CopyReason::Frame);
         }
         let saved_floats = self.allocation.saved_floats.clone();
         for (index, register) in saved_floats.iter().enumerate() {
@@ -568,7 +611,11 @@ impl Encoder<'_> {
                         // Straight into the register (or spill) the value lives in: the argument
                         // arrives in one register and is canonicalised where it is going.
                         let register = self.destination(*dst);
-                        self.mov_reg(register, super::ARGUMENT_REGISTERS[usize::from(*slot)]);
+                        self.mov_reg(
+                            register,
+                            super::ARGUMENT_REGISTERS[usize::from(*slot)],
+                            CopyReason::Fixed,
+                        );
                         self.canonicalise(register, *size, *signed);
                         self.write(*dst, register);
                     }
@@ -634,14 +681,14 @@ impl Encoder<'_> {
             }
             Op::StackMark { dst } => {
                 let register = self.destination(*dst);
-                self.mov_reg(register, Reg::RSP);
+                self.mov_reg(register, Reg::RSP, CopyReason::Frame);
                 self.write(*dst, register);
             }
             Op::StackRestore { mark } => {
                 // `mov rsp, mark`. It is a *value* rather than a compile-time amount because the block
                 // may have allocated any number of them, and each may be any size.
                 let register = self.read(*mark);
-                self.mov_reg(Reg::RSP, register);
+                self.mov_reg(Reg::RSP, register, CopyReason::Frame);
                 self.release();
             }
             Op::StackAlloc { dst, size } => {
@@ -669,14 +716,14 @@ impl Encoder<'_> {
                 // follows the call. Measured before this: a 45 KB variable-length array in codec-2-shaped
                 // code faulted, and this is the difference between a working program and a crash.
                 let amount = self.read(*size);
-                self.mov_reg(Reg::RAX, amount);
+                self.mov_reg(Reg::RAX, amount, CopyReason::Frame);
                 self.call(&String::from("__chkstk"));
                 // `sub rsp, rax`: the size is the register the prober read.
                 self.prefix_w(Reg::RAX, Reg::RSP);
                 self.byte(0x29);
                 self.modrm(3, Reg::RAX.0, Reg::RSP);
                 let register = self.destination(*dst);
-                self.mov_reg(register, Reg::RSP);
+                self.mov_reg(register, Reg::RSP, CopyReason::Frame);
                 self.write(*dst, register);
             }
             Op::LocalAddress { dst, offset } => {
@@ -987,13 +1034,13 @@ impl Encoder<'_> {
         } else if swaps && self.is_in(dst, right) {
             right
         } else if target != left && target != right {
-            self.mov_reg(target, left);
+            self.mov_reg(target, left, CopyReason::Uncoalesced);
             target
         } else {
             // The destination's own register holds the other operand and this operation does not
             // commute, so the answer is computed elsewhere and moved back.
             let scratch = self.scratch();
-            self.mov_reg(scratch, left);
+            self.mov_reg(scratch, left, CopyReason::Uncoalesced);
             scratch
         };
         let (accumulator, operand) = if swaps && target == right {
@@ -1060,7 +1107,7 @@ impl Encoder<'_> {
             let source = self.read(left);
             let target = self.destination(dst);
             if target != source {
-                self.mov_reg(target, source);
+                self.mov_reg(target, source, CopyReason::Uncoalesced);
             }
             self.prefix_for(size, Reg(0), target);
             if count == 1 {
@@ -1092,7 +1139,7 @@ impl Encoder<'_> {
             source
         } else {
             let scratch = self.scratch();
-            self.mov_reg(scratch, source);
+            self.mov_reg(scratch, source, CopyReason::Uncoalesced);
             scratch
         };
         self.prefix_for(size, Reg(0), target);
@@ -1144,7 +1191,7 @@ impl Encoder<'_> {
             source
         } else {
             let target = self.destination(dst);
-            self.mov_reg(target, source);
+            self.mov_reg(target, source, CopyReason::Uncoalesced);
             target
         };
         self.prefix_for(size, Reg(0), target);
@@ -1247,7 +1294,7 @@ impl Encoder<'_> {
         // reader who sees an "incomplete" list should find this paragraph before completing it.
         if value == 0 && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor) {
             if target != left {
-                self.mov_reg(target, left);
+                self.mov_reg(target, left, CopyReason::Uncoalesced);
             }
             // A 32-bit write clears bits 32-63 by itself, which is the extension; only a
             // signed one needs the move, because its canonical form is sign-extended.
@@ -1257,7 +1304,7 @@ impl Encoder<'_> {
             return;
         }
         if target != left {
-            self.mov_reg(target, left);
+            self.mov_reg(target, left, CopyReason::Uncoalesced);
         }
         self.prefix_for(size, Reg(0), target);
         if let Ok(small) = i8::try_from(value as i64) {
@@ -1532,7 +1579,7 @@ impl Encoder<'_> {
             source
         } else {
             let target = self.destination(dst);
-            self.mov_reg(target, source);
+            self.mov_reg(target, source, CopyReason::Lowering);
             target
         };
         self.canonicalise(target, size, signed);
@@ -1668,7 +1715,7 @@ impl Encoder<'_> {
             }
             Location::Register(register) => {
                 if register != wanted {
-                    self.mov_reg(wanted, register);
+                    self.mov_reg(wanted, register, CopyReason::Fixed);
                 }
             }
             Location::Spill(offset) => self.mov_reg_from_memory(wanted, self.spill_base + offset),
@@ -1865,7 +1912,7 @@ impl Encoder<'_> {
         match self.allocation.location(dst) {
             Location::Register(target) => {
                 if target != register {
-                    self.mov_reg(target, register);
+                    self.mov_reg(target, register, CopyReason::Home);
                 }
             }
             Location::Float(_) => unreachable!("a floating-point value written by an integer op"),
@@ -2101,10 +2148,28 @@ impl Encoder<'_> {
         }
     }
 
-    fn mov_reg(&mut self, to: Reg, from: Reg) {
+    fn mov_reg(&mut self, to: Reg, from: Reg, reason: CopyReason) {
         if to == from {
+            // **Counted only when it is emitted**, which is why the reason is a parameter rather
+            // than a `count_copy` before the call: tagging the call counted the copies this
+            // function elides, and the first run reported a *negative* untagged remainder (`M210`).
             return;
         }
+        // **A debug build only**: the count is a diagnosis, and an atomic add per copy is not
+        // something a release compile should pay for a number nobody asks for. `XCC_COPIES` prints it.
+        #[cfg(debug_assertions)]
+        {
+            let slot = match reason {
+                CopyReason::Lowering => 0,
+                CopyReason::Fixed => 1,
+                CopyReason::Uncoalesced => 2,
+                CopyReason::Home => 3,
+                CopyReason::Frame => 4,
+            };
+            COPIES[slot].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = reason;
         self.prefix_w(from, to);
         self.byte(0x89);
         self.modrm(3, from.0, to);

@@ -786,6 +786,38 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M210 - 2026-12-01 - why each copy exists, answered by the encoder instead of guessed from the disassembly
+
+`M209` counted 2 120 register copies in the corpus and could not say why each exists. Its own note named
+the next instrument as "classify the 2 120 by their neighbours" - and that would have been a guess from a
+disassembly. The encoder knows: every copy is a `mov_reg` call, and each call was made for a reason.
+
+So `mov_reg` takes a `CopyReason` - `Lowering`, `Fixed`, `Uncoalesced`, `Home`, `Frame` - and counts only
+when it actually emits. **The first version counted at the call sites instead**, with a `count_copy` before
+each, and reported a **negative** untagged remainder: a tag fires whether or not the copy is elided, and
+`mov_reg` returns early when the two registers are the same. The reason has to travel with the copy.
+
+Over 447 corpus programs, **2 690 copies**, and the parts sum exactly to the whole:
+
+| reason | count | share | what would remove it |
+|---|---|---|---|
+| **uncoalesced** | **1 126** | **41%** | an allocator that gives an operation's destination its left operand's register |
+| fixed | 1 089 | 40% | nothing: ABI registers and registers the instruction set fixes |
+| home | 450 | 16% | nothing: a value going to its spill slot |
+| lowering | 25 | 0.9% | fewer `Op::Canonical`s at the lowering |
+| frame | 0 | - | the corpus has no frame pointer (no VLAs) |
+
+**So 41% of the copies - about 8% of every instruction this compiler emits - are the allocator's own choice,
+not the ABI's.** That is the answer the census could not give, and it points at one place: the coalescing
+hint exists (`M183` taught it `Op::Canonical` and the arithmetic operations), but it applies only when the
+hinted register happens to be free at the destination's definition. Nothing joins the destination's live range
+to the operand's when it is not - which is live-range splitting, the seam `M182`-`M184` retired for a *different*
+reason (the two-register pool, since fixed).
+
+**The instrument is kept, in debug builds only**: `XCC_COPIES` prints the counts, `#[cfg(debug_assertions)]`
+gates the atomics, and a release compile is byte-for-byte what it was. A count of copies is a property of the
+code, so this is a number a change can be argued about - unlike any of the durations in this file.
+
 ### M209 - 2026-12-01 - a census of every instruction, and the copies
 
 `M198`'s probe said a `sum` loop came out 28 instructions against `clang -O0`'s 23, and named four suspects

@@ -228,6 +228,7 @@ pub(crate) fn assemble(functions: &[MachineFunction], data: Data) -> Assembled {
         );
         text.extend_from_slice(&encoded.code);
     }
+    encode::report_copies();
     Assembled {
         image: Image {
             text,
