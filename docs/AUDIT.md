@@ -827,6 +827,20 @@ the parser. Nothing changes for the usual case of one static of a name in a func
 sequence of increments on one counter can produce in that order - and it is mutation-checked: removing the
 suffix reproduces `100 101 102 103` and the test fails.
 
+**And the review went looking for the same bug elsewhere**, because "a name made from source
+identifiers" is a shape, not an incident. There are four names the compiler makes for objects it defines:
+
+| name | made from | unique because |
+|---|---|---|
+| a `static` local | `<function>.<variable>` | **it was not** - the counter suffix is the fix |
+| a string literal | `.str<n>` | a counter |
+| `__func__` | the function's `Symbol`, in a map | one object per function, and a function is one per unit |
+| the atomic helper `__xcc_*` | a fixed spelling | it is an *import*, deliberately shared |
+
+So this was the only one unique by identity rather than by construction, and the other three are not bugs
+waiting to happen. The suffix loop itself is worth a second look: two duplicates give `f.n` and `f.n.1`, and
+a third gives `f.n.2`, because the loop retries against the set rather than assuming one collision.
+
 **After the fix, `sqlite3.c` at level 0 reaches the *known* limit** - `va_arg`, one of the four Cranelift gaps
 pinned by `the_four_shapes_cranelift_refuses_are_named` - rather than an internal error. So the level-0 story
 is now the documented one: it compiles everything this compiler supports except the shapes Cranelift cannot
