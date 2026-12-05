@@ -786,6 +786,57 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M208 - 2026-12-01 - two `static` locals of one name were one object, silently
+
+Comparing this compiler's level 0 against `clang -O0` - which is a comparison of two *back ends* at their
+no-optimisation settings, since level 0 is Cranelift - turned up an **internal error** rather than a
+difference: `sqlite3.c` at `--opt-level=0` said
+
+```text
+error: internal: cranelift module: Duplicate definition of identifier: sqlite3Pragma.iLn
+```
+
+The name is the clue. A `static` local is mangled `<function>.<variable>`, which is unique per function and
+name **but not per object** - and C99 6.2.1p4 gives each *declaration* its own object:
+
+```c
+int f(int c) {
+    if (c) { static int n = 1;   return n++; }
+    else   { static int n = 100; return n++; }
+}
+```
+
+is two counters. This compiler made them one. At `--opt-level=0` Cranelift refused the module, because two
+data objects cannot share a name in its namespace; at `--opt-level=2` - the default, and what every fixture
+and every test uses - **there was no complaint and the program was wrong**:
+
+| | `f(1), f(1), f(0), f(0)` |
+|---|---|
+| `clang -O0` | `1 2 100 101` |
+| xcc, before | **`100 101 102 103`** |
+| xcc, after | `1 2 100 101` |
+
+The two objects shared an address, and the `else` arm's initialiser - written later - was the one in the
+image, so the function counted one counter from 100. Nothing in this repository could see it: no fixture has
+two same-named statics in one function, and the level-0 path that *does* notice has no fixture at all.
+
+**The fix is a suffix when the base name is taken**: `<function>.<variable>`, then `.<n>`, tracked by a set in
+the parser. Nothing changes for the usual case of one static of a name in a function.
+
+**The test is written so an aliased pair cannot pass by accident** - the two counters start at values no
+sequence of increments on one counter can produce in that order - and it is mutation-checked: removing the
+suffix reproduces `100 101 102 103` and the test fails.
+
+**After the fix, `sqlite3.c` at level 0 reaches the *known* limit** - `va_arg`, one of the four Cranelift gaps
+pinned by `the_four_shapes_cranelift_refuses_are_named` - rather than an internal error. So the level-0 story
+is now the documented one: it compiles everything this compiler supports except the shapes Cranelift cannot
+express.
+
+**What this says about the finding it came from.** The comparison the question asked for - level 0 against
+`clang -O0` - was worth making for its own sake: runtime at level 0 is 0.90x/1.54x/0.69x of `clang -O0` and
+code size 1.15-1.19x, against level 2's 1.97x on `sqlite3.c`. But its most valuable output was a bug in the
+*front end* that had nothing to do with either back end.
+
 ### M207 - 2026-12-01 - a tuple that had a name all along
 
 Reviewing `M206` meant reading `push_cached`'s signature, which said

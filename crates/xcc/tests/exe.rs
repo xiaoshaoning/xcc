@@ -3181,3 +3181,35 @@ fn atomic_char_and_short_are_real_atomics() {
     let expected = "char 10 -> 15@@short 100 -> 120@@char cas 1 -> 99@@short cas fail 0 -> 120@@signed cas 1 -> 7@@signed fail 0 -> -300@@signed add -300 -> 0@@";
     assert_eq!(out, expected.replace("@@", "\r\n"));
 }
+
+/// **Two `static` locals with one name in one function are two objects** (C99 6.2.1p4: each
+/// declaration has its own storage for the whole run). The parser mangles them `<function>.<name>`,
+/// which made them *one* object: at `--opt-level=2` the two aliased silently - the program printed
+/// `100 101 102 103` where `clang` prints `1 2 100 101` - and at `--opt-level=0` Cranelift refused
+/// the module with "Duplicate definition of identifier: f.n", which is how it was found (`M208`).
+///
+/// The test is written so an *aliased* pair cannot pass by accident: the two counters are initialised
+/// to values no sequence of increments on one counter can produce in that order.
+#[test]
+fn two_static_locals_of_one_name_are_two_objects() {
+    let program = "#include <stdio.h>\n\
+int f(int c) {\n\
+    if (c) {\n\
+        static int n = 1;\n\
+        return n++;\n\
+    } else {\n\
+        static int n = 100;\n\
+        return n++;\n\
+    }\n\
+}\n\
+int main(void) {\n\
+    printf(\"%d %d %d %d\\n\", f(1), f(1), f(0), f(0));\n\
+    return 0;\n\
+}\n";
+    let out = run_linked("two-statics", program, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).replace("\r", ""),
+        "1 2 100 101\n"
+    );
+}

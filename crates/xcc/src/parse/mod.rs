@@ -64,6 +64,7 @@ pub(crate) fn parse(preprocessed: &mut Preprocessed, budgets: &Budgets) -> Parse
         links: std::collections::HashMap::new(),
         func_literals: std::collections::HashMap::new(),
         switches: Vec::new(),
+        static_locals: std::collections::HashSet::new(),
         labels: HashMap::new(),
         blocks_reported: std::collections::HashSet::new(),
         label_blocks: HashMap::new(),
@@ -494,6 +495,9 @@ struct Parser<'a> {
     current_function: Option<Symbol>,
     /// The `switch`es being read, innermost last, each with the `case` values it already has.
     switches: Vec<Switch>,
+    /// The mangled names of the `static` locals declared so far, so a second object with the same
+    /// function and name gets a symbol of its own (`static_local`).
+    static_locals: std::collections::HashSet<String>,
     /// The labels defined in the function being read, function-scoped (C99 6.2.1p4), and the
     /// `goto`s that are still waiting for one.
     labels: HashMap<Symbol, Span>,
@@ -1614,10 +1618,26 @@ impl Parser<'_> {
     /// (6.2.2p3). The local name means its *address* inside the body, which is what a frame slot
     /// would have been too, so nothing else in the parser changes.
     fn static_local(&mut self, name: Symbol, ty: TypeId, alignas: u64, span: Span) {
-        let mangled = match self.current_function {
+        // **`<function>.<variable>` is not unique, and two objects need two symbols.** C99 6.2.1p4
+        // gives each declaration of a `static` local its own object for the whole run, so
+        //
+        //     if (c) { static int n = 1; … } else { static int n = 100; … }
+        //
+        // declares *two* objects. Mangling them both `f.n` made them one: at `--opt-level=2` the link
+        // silently gave them the same address - `f(1), f(1), f(0), f(0)` printed `100 101 102 103`
+        // where `clang` prints `1 2 100 101` - and at `--opt-level=0` Cranelift refused the module
+        // outright, which is how this was found (`M208`). The suffix costs nothing when it is not
+        // needed, which is almost always.
+        let base = match self.current_function {
             Some(function) => format!("{}.{}", self.spell_of(function), self.spell_of(name)),
             None => self.spell_of(name).to_owned(),
         };
+        let mut mangled = base.clone();
+        let mut repeat = 1;
+        while !self.static_locals.insert(mangled.clone()) {
+            mangled = format!("{base}.{repeat}");
+            repeat += 1;
+        }
         // The initialiser, or zeroes: a static object with none holds zero (C99 6.7.8p10), and
         // the data section must carry those bytes rather than the frame's leftovers. The object
         // gets its bytes either way - a use of the name afterwards must not become a second,
