@@ -350,11 +350,12 @@ pub(crate) fn function(func: &MachineFunction, allocation: &Allocation) -> Encod
                 op,
                 left,
                 right,
+                size,
                 signed,
                 then,
                 otherwise,
             } => {
-                encoder.compare_flags(*left, *right);
+                encoder.compare_flags(*left, *right, *size);
                 encoder.release();
                 let taken = condition_code(*op, *signed);
                 // The inverse of a condition code is its low bit: the sixteen of them are eight
@@ -859,8 +860,9 @@ impl Encoder<'_> {
                 op,
                 left,
                 right,
+                size,
                 signed,
-            } => self.compare(*dst, *op, *left, *right, *signed),
+            } => self.compare(*dst, *op, *left, *right, *size, *signed),
             Op::FloatBinary {
                 dst,
                 op,
@@ -1209,24 +1211,38 @@ impl Encoder<'_> {
     /// through `rax`, and 317 of the corpus's copies were it doing so.
     /// `cmp left, right`, leaving the answer in the flags. The half a comparison has whether or not
     /// its answer becomes a value, so both shapes share it.
-    fn compare_flags(&mut self, left: VReg, right: Operand) {
+    /// Set the flags as `left OP right` would, **at the operands' own width**.
+    ///
+    /// The width is the whole point: a 32-bit `cmp` compares bits 0-31 and ignores the rest, which is what
+    /// comparing two `int`s means - and it does not require the operands to have been widened first. This
+    /// was 64-bit unconditionally, so every 32-bit comparison was fed by a `movslq` (`M212`).
+    fn compare_flags(&mut self, left: VReg, right: Operand, size: u8) {
+        // **At least 32 bits, and never wider than the value.** A narrower comparison can use the 32-bit
+        // form because values are canonical: a `char` in a register has bits 8-31 repeating its sign or
+        // zero, so the low 32 bits compare the same way the low 8 would - and the 32-bit form is a byte
+        // shorter and, more to the point, does not require its operands to have been widened first.
+        // `prefix_for` treats only four bytes specially, so the width has to be raised here (`M213`).
+        let width = size.clamp(4, 8);
         let left = self.read(left);
         match right {
             Operand::Value(right) => {
                 let right = self.read(right);
-                self.prefix_w(right, left);
+                self.prefix_for(width, right, left);
                 self.byte(0x39); // cmp left, right
                 self.modrm(3, right.0, left);
             }
             // Comparing with zero does not need a `cmp`: `test x, x` sets the same flags for every
             // condition this back end emits, in fewer bytes, and costs no immediate at all.
             Operand::Immediate(0) => {
-                self.prefix_w(left, left);
+                self.prefix_for(width, left, left);
                 self.byte(0x85); // test left, left
                 self.modrm(3, left.0, left);
             }
             Operand::Immediate(value) => {
-                self.prefix_w(Reg(0), left);
+                // **`x < constant` is the most common comparison in C** - every loop bound is one - and
+                // this arm was the reason the width change looked inert: two of the three arms had been
+                // given the width and this one still widened to 64 every time (`M213`).
+                self.prefix_for(width, Reg(0), left);
                 if let Ok(small) = i8::try_from(value as i64) {
                     self.byte(0x83);
                     self.modrm(3, 7, left);
@@ -1246,9 +1262,10 @@ impl Encoder<'_> {
         op: crate::cir::CmpOp,
         left: VReg,
         right: Operand,
+        size: u8,
         signed: bool,
     ) {
-        self.compare_flags(left, right);
+        self.compare_flags(left, right, size);
         let target = self.destination(dst);
         // `setcc` has no 64-bit form, and its operand is the r/m byte: a REX prefix is needed to
         // name `spl`, `bpl`, `sil` and `dil`, and for an extended register's high bit.

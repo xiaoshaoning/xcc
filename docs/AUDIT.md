@@ -786,6 +786,36 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M213 - 2026-12-01 - the comparison's width, and the hypothesis it refuted
+
+`M212`'s review found that neither integer comparison carried a width, that the lowering computed the width
+and dropped it, and that `Op::FloatCompare` beside it kept it. This carries the width through: `Op::Compare`
+and `BlockTerm::BranchCompare` gain a `size`, the lowering passes the `size` it already had, and
+`compare_flags` asks `prefix_for` for it.
+
+**Two of the three arms were not enough.** After the first version `cmp` at width 32 went from 0 to **8** and
+nothing else moved - because `compare_flags` has a third arm for a **non-zero immediate**, and `x < constant`
+is the most common comparison in C: every loop bound is one. That arm still widened to 64 unconditionally.
+With it fixed:
+
+| | before | after | clang -O0 |
+|---|---|---|---|
+| `cmp`, width 32 | 0 | **249** | 141 |
+| `cmp`, width 64 | 484 | **235** | 24 |
+| `test`, width 32 | 0 | 88 | 1 |
+| corpus `.text` | 69 296 B | **68 896 B** | - |
+| `sqlite3.c` `.text` | 2 045 524 B | **2 036 252 B** | - |
+
+**And the hypothesis that made this worth doing is refuted.** `M212` predicted "two anomalies, one cause": a
+comparison that does not know its width needs its operands widened, so the `extend` column (1 848 against
+clang's 343) would fall with the comparisons. It did not move - **1 848 before and after**. The `movslq`s come
+from the lowering's own `Canonical` operations, which exist for their own reasons and not because a comparison
+asked for them. So this change bought **bytes** - a `REX.W` that is no longer emitted - and no instructions at
+all: a comparison is one instruction at either width.
+
+**Which is the honest accounting**: 400 bytes over the corpus and 9 272 over `sqlite3.c` for correctness of
+width, and the `extend` column is still unexplained and still 5.4x clang's.
+
 ### M212 - 2026-12-01 - the arithmetic column, split by mnemonic and width, and the site M185 missed
 
 `M211` left `arith` at 2 651 against `clang -O0`'s 757 unexplained. Split by mnemonic and operand width

@@ -853,6 +853,9 @@ impl FunctionLowering<'_> {
                         op: *op,
                         left,
                         right: self.operand(*right),
+                        // **The width the `scalar` call above computed and this arm used to throw away**,
+                        // while the float arm beside it kept it (`M212`'s review).
+                        size,
                         signed,
                     },
                 });
@@ -1211,11 +1214,12 @@ impl FunctionLowering<'_> {
                 let otherwise = self.order[&otherwise.0];
                 if let Some(fused) = fused {
                     let ty = func.value(fused.left).ty;
-                    let (_, signed, _) = self.scalar(ty, func.block(block).span)?;
+                    let (size, signed, _) = self.scalar(ty, func.block(block).span)?;
                     return Ok(BlockTerm::BranchCompare {
                         op: fused.op,
                         left: self.reg_for(fused.left),
                         right: self.operand(fused.right),
+                        size,
                         signed,
                         then,
                         otherwise,

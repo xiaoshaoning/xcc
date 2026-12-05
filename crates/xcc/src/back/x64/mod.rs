@@ -339,6 +339,11 @@ pub(crate) enum Op {
         op: CmpOp,
         left: VReg,
         right: Operand,
+        /// **The operands' width**, which the encoder needs: a 32-bit `cmp` compares the low half and
+        /// leaves the upper half alone, a 64-bit one does not. Without it the encoder had to assume the
+        /// canonical 64 - and a 32-bit value is only canonical because something widened it first, which
+        /// is the `movslq` column the census counted at 5.4x `clang -O0` (`M212`).
+        size: u8,
         signed: bool,
     },
     /// Truncate to `size` and extend back to 64 bits, which is all a C conversion of integers is
@@ -621,6 +626,8 @@ pub(crate) enum BlockTerm {
         op: crate::cir::CmpOp,
         left: VReg,
         right: Operand,
+        /// The operands' width, for the same reason `Op::Compare` carries one.
+        size: u8,
         signed: bool,
         then: usize,
         otherwise: usize,
