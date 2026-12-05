@@ -786,6 +786,47 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M203 - 2026-12-01 - the preprocessor's time is not where its allocations were
+
+`PLAN.md` said measure time before touching anything, because every number the preprocessor had was an
+allocation count. Two `Instant`s inside `pp::preprocess` and a few around its directives:
+
+| | time | share |
+|---|---|---|
+| reading, copying, splicing and lexing the files | 345 ms | 26% |
+| `run()`, the token loop | 957 ms | 72% |
+| - `emit`, per token | 110 ms (mostly the clock) | 8% |
+| - `directive` | 688 ms | 52% |
+| - - `#include`, 751 of them | **587 ms** | **44%** |
+| - - `#define`, 28 786 | 20 ms | 2% |
+| - - `#if`, 8 387 | 14 ms | 1% |
+| handing the pieces back out | 20 ms | 2% |
+
+**The allocations said `emit` (51% of them); the time says `directive` (52%), and inside it `#include`
+(44%).** Those are different answers, and only measuring both could tell them apart - which is exactly why
+the plan put time first. A second caution the numbers carry: `emit` is called 2.2 million times, and two
+`Instant` reads per call cost about what the measurement reported, so **`emit`'s 110 ms is mostly the
+instrument**; the sparse counters (`directive`, once per directive) are the trustworthy ones.
+
+**Why `#include` costs 587 ms for 751 inclusions**: `read_file` does, per inclusion,
+
+```rust
+let source = SourceFile::new(physical.clone(), text);      // a copy of the file
+let prepared = Prepared::new(source.text());                // another copy, spliced
+let lexed = lex::lex(&prepared, &physical, self.interner);  // every token again
+```
+
+and an include guard only skips the *body* afterwards - the read, the two copies and the lexing have all
+happened. 751 times, in a file whose headers are included over and over.
+
+**Also removed**: a leftover `if std::env::var("XCC_DIRS").is_ok() { eprintln!("DIR ...") }` inside
+`directive`, committed in `8b314ca` and shipped ever since. An instrument in the product is a warning a
+reader stops seeing.
+
+**The next step is written in `PLAN.md` as 1a.1** with its risk: cache the lexed tokens per physical path and
+patch the `file` index per inclusion - that index being the only difference between two inclusions of one
+file - gated by the whole suite, because a cached token stream patched wrongly is a wrong program.
+
 ### M202 - 2026-12-01 - the parser, attributed to the line that calls the body
 
 `M201` left `parse` at 1 583 865 as the largest unsplit thing. Counters at each seam, one run each:

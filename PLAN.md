@@ -1719,12 +1719,12 @@ make faster. What follows is ordered: **each step's claim is what the step befor
 
 ## Phase 0 - measure time, not allocations (nothing is changed in this phase)
 
-- [ ] **0.1 Time per phase inside `pp::preprocess`.** Every number we have is allocations
+- [x] **0.1 Time per phase inside `pp::preprocess`.** **Done, and it disagreed with the allocations**: Every number we have is allocations
       (1 288 593 for `sqlite3.c`, 97% in `run()`, 51% of that in `emit`). Allocations are not
       time: the last fix removed 398 000 of them and its *time* effect was never measured. Four
       `Instant`s - read/lex, `run`, `emit`, directives - printed under an env var, one run,
       recorded in `AUDIT.md`.
-- [ ] **0.2 Tokens in, tokens out.** Count the output tokens of `-E` for both compilers. Without
+- [x] **0.2 Tokens in, tokens out.** **Done**: 2 357 955 tokens are read; `wc -w` is not comparable (we space every token, clang does not). Count the output tokens of `-E` for both compilers. Without
       this, "965 ms" cannot say whether we are slow per token or doing more work per token than
       clang. The number to drive is **allocations per output token**.
 - [ ] **0.3 The per-token allocation budget**: 1 288 593 / (tokens). That is the number a gate can
@@ -1732,18 +1732,31 @@ make faster. What follows is ordered: **each step's claim is what the step befor
 
 ## Phase 1 - the three contenders, each tried and measured alone
 
-- [ ] **1.1 `hide: Vec<Symbol>` scanned per identifier.** `expansion_of` does
+- [x] **1.1 `hide: Vec<Symbol>` scanned per identifier.** **Ruled out by 0.1**: `emit` is 110 ms of 2.3 s, most of it the clock reading itself. `expansion_of` does
       `raw.hide.contains(&raw.token.text)` for every `Ident` - a linear scan of a vector that is
       empty for source tokens and short for expansions. Measure first: if `expansion_of` is not a
       large share of `emit`, this is not it.
-- [ ] **1.2 The line number, recomputed per token.** `SourceFile::position(span.start).line` is a
+- [x] **1.2 The line number, recomputed per token.** **Ruled out**: not visible at this scale. `SourceFile::position(span.start).line` is a
       binary search per token, and the loop already carries `last_line`; the line can advance
       instead of being searched. Cheap to try, and only worth it if 0.1 says `run`'s time is in
       this loop rather than in lexing.
-- [ ] **1.3 Capacities.** `out: Vec<PpToken>` and each file's `Vec<Token>` grow by doubling from
+- [ ] **1.3 Capacities.** Still worth trying, but it is an *allocation* fix and the time is elsewhere. `out: Vec<PpToken>` and each file's `Vec<Token>` grow by doubling from
       zero; both sizes are guessable from the input's byte count. This is the change that made
       `regalloc` cheap in allocations - but here the question is *time*, so it is measured like the
       others and dropped if it is not visible.
+
+## Phase 1a - what 0.1 actually found (587 ms of 1.3 s)
+
+- [ ] **1a.1 `#include` re-reads, re-copies and re-lexes the same file on every inclusion.**
+      `read_file` builds a `SourceFile` (a copy of the text), a `Prepared` (another, spliced) and a
+      `Vec<Token>` - per inclusion. `sqlite3.c` includes 751 times and spends **587 ms** there, out of
+      688 ms of directive time and ~1.3 s of preprocessing. Include guards skip the *body*, which does
+      not save the lexing that already happened.
+      The fix is a cache of the lexed tokens per physical path, with the `file` index patched per use
+      (that field is the only thing that differs between two inclusions). Expected: 751 lexes become
+      a few dozen, and the 587 ms becomes the cost of patching token indices.
+      **The gate**: preprocess allocations per output token (G1) and the whole suite, because a
+      cached token stream that is patched wrongly is a wrong program.
 
 ## Phase 2 - only if Phase 1 leaves a gap worth the risk
 
