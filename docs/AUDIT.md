@@ -786,6 +786,36 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M205 - 2026-12-01 - the cache cost 17.7 MB and had three copies of one conversion
+
+Reviewing `M204`'s cache meant reading the path it duplicated. Three findings.
+
+**One conversion, three copies.** A token becomes a `Raw` - the file index and the span's copy of it
+applied, the rest copied through - in the cache hit path, the miss path, and `install_define`. Three
+literal copies of the same struct literal, so a `PpToken` that gains a field would have needed three edits
+and the compiler would have accepted two of them. `raw_of(token, file)` is the one place now, and all three
+call it.
+
+**A branch that could never be taken.** The hit path had
+
+```rust
+let file = if is_include { … } else { 0 };
+```
+
+and a cache hit *implies* `is_include`: only includes are ever inserted, and the root is read through
+`read_file(None)` which never consults the cache. The false arm could not run, and its presence read as "a
+hit might be the root", which is not true. Removed, with the invariant written where the branch was.
+
+**And what the cache costs, which the entry that added it did not say**: **17 663 805 bytes** -
+17.7 MB - of text and tokens held for `sqlite3.c`'s 168 distinct files, measured by summing each entry's
+text and token vector. That is the price of the 210 ms: transients, freed when the preprocess ends, and
+worth stating rather than leaving a reader to wonder what a cache of every header does to memory.
+
+**A near-miss worth recording.** The measurement above needed a temporary print, and reverting it with
+`git checkout` also discarded the refactor, which was not yet committed - the second time in this arc that a
+`checkout` took work with it. The refactor was re-applied from the same edits, and this time the commit came
+before anything else was reverted.
+
 ### M204 - 2026-12-01 - the include cache, and the duration that could not see it
 
 `M203` put the number at 587 ms for 751 inclusions and the fix in `PLAN.md` as 1a.1: cache the lexed tokens

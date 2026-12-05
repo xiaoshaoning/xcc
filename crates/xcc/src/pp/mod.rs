@@ -528,6 +528,27 @@ struct Raw {
     invoked_at: Option<Site>,
 }
 
+/// **One token on its way into the queue.** The lexer numbers bytes within one file and cannot know
+/// *which* file, so the file index and the span's copy of it are applied here - once, because a
+/// `PpToken` that gains a field must not need three places updated (`M205`).
+fn raw_of(token: &Token, file: u16) -> Raw {
+    Raw {
+        token: PpToken {
+            kind: token.kind,
+            text: token.text,
+            span: token.span.in_file(file),
+            file,
+            // The lexer is the only thing that knows: a newline it spliced away does not end the
+            // logical line a directive is read from.
+            starts_line: token.starts_line,
+            expansion: None,
+        },
+        hide: Vec::new(),
+        spliced: false,
+        invoked_at: None,
+    }
+}
+
 /// **Every name `predefined` answers**, whether or not it takes an argument: `__has_builtin` is
 /// function-like and the other four are not, and all five are recognised by spelling.
 const PREDEFINED_SPELLINGS: [&str; 5] = [
@@ -657,33 +678,20 @@ impl Preprocessor<'_> {
         // token enters the queue. The `Rc` is cloned, not its contents.
         if let Some(cached) = self.lexed_files.get(&physical).cloned() {
             let (source, tokens) = &*cached;
-            let file = if is_include {
-                let id = self.files.len() as u16;
-                self.files.push(FileEntry {
-                    physical,
-                    logical,
-                    source: source.clone(),
-                    line_offset: 0,
-                    last_line: 0,
-                });
-                id
-            } else {
-                0
-            };
+            // **No `is_include` test here, and that is a fact rather than an omission**: only includes
+            // are ever cached (the root is not), so reaching this line means the file is being
+            // included. It said `if is_include { … } else { 0 }` first - a branch whose false arm could
+            // never be taken, which reads as "a hit might be the root" and is not true.
+            let file = self.files.len() as u16;
+            self.files.push(FileEntry {
+                physical,
+                logical,
+                source: source.clone(),
+                line_offset: 0,
+                last_line: 0,
+            });
             for token in tokens.iter().rev() {
-                self.pending.push_front(Raw {
-                    token: PpToken {
-                        kind: token.kind,
-                        text: token.text,
-                        span: token.span.in_file(file),
-                        file,
-                        starts_line: token.starts_line,
-                        expansion: None,
-                    },
-                    hide: Vec::new(),
-                    spliced: false,
-                    invoked_at: None,
-                });
+                self.pending.push_front(raw_of(token, file));
             }
             return;
         }
@@ -710,28 +718,12 @@ impl Preprocessor<'_> {
         } else {
             0 // the source the host handed over is always file 0
         };
+        // The span learns its file here: everything downstream - the parser, `cir`, the encoder, the
+        // object - keeps the span, and so keeps the file for free.
         let tokens: Vec<Raw> = lexed
             .tokens
             .iter()
-            .map(|token| Raw {
-                token: PpToken {
-                    kind: token.kind,
-                    text: token.text,
-                    // The lexer numbers bytes within one file and cannot know the file; this is the
-                    // layer that does, so this is where the span learns it. Everything downstream -
-                    // the parser, `cir`, the encoder, the object - keeps the span, and so keeps the
-                    // file for free.
-                    span: token.span.in_file(file),
-                    file,
-                    // The lexer is the only thing that knows: a newline it spliced away does not end
-                    // the logical line a directive is read from.
-                    starts_line: token.starts_line,
-                    expansion: None,
-                },
-                hide: Vec::new(),
-                spliced: false,
-                invoked_at: None,
-            })
+            .map(|token| raw_of(token, file))
             .collect();
         for raw in tokens.into_iter().rev() {
             self.pending.push_front(raw);
@@ -754,19 +746,7 @@ impl Preprocessor<'_> {
             .tokens
             .iter()
             .filter(|token| token.kind != TokenKind::Eof)
-            .map(|token| Raw {
-                token: PpToken {
-                    kind: token.kind,
-                    text: token.text,
-                    span: token.span,
-                    file: 0,
-                    starts_line: token.starts_line,
-                    expansion: None,
-                },
-                hide: Vec::new(),
-                spliced: false,
-                invoked_at: None,
-            })
+            .map(|token| raw_of(token, 0))
             .collect();
         match words.get(2) {
             Some(name) => {
