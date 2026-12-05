@@ -786,6 +786,46 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M209 - 2026-12-01 - a census of every instruction, and the copies
+
+`M198`'s probe said a `sum` loop came out 28 instructions against `clang -O0`'s 23, and named four suspects
+from reading them. Reading one function is how a suspect is found; it is not how a *share* is. So the census:
+every instruction of the 422 corpus programs both compilers accept, classified by shape, for both.
+
+`crates/xcc/tools/codegen_census.py` is the tool, kept in the repository because an instruction count is a
+property of the code and this one will be wanted again.
+
+| class | xcc | share | clang -O0 | share | ratio |
+|---|---|---|---|---|---|
+| total | 13 559 | 100% | 9 503 | 100% | **1.43x** |
+| **copy (`mov %r, %r`)** | **2 120** | **15.6%** | 75 | 0.8% | **28x** |
+| arith | 2 651 | 19.6% | 916 | 9.6% | 2.89x |
+| extend (`movslq`, `movzx`) | 1 848 | 13.6% | 343 | 3.6% | 5.4x |
+| mov imm/other | 1 471 | 10.8% | 267 | 2.8% | 5.5x |
+| frame setup | 1 819 | 13.4% | 2 383 | 25.1% | 0.76x |
+| frame-relative memory | 908 | 6.7% | 2 411 | 25.4% | 0.38x |
+| control | 1 251 | 9.2% | 1 488 | 15.7% | 0.84x |
+| lea | 466 | 3.4% | 617 | 6.5% | 0.76x |
+| mem write | 520 | 3.8% | 147 | 1.5% | 3.5x |
+| mem read | 91 | 0.7% | 218 | 2.3% | 0.42x |
+
+**One anomaly, and it is most of the gap**: `clang -O0` emits **75** register-to-register copies in 422
+programs; this compiler emits **2 120**, 15.6% of everything it writes. The surplus over clang is 4 056
+instructions, and 2 045 of them are copies.
+
+**And the census refutes two suspects the probe raised.** The probe's `sum` loop showed loop-carried values
+round-tripping through frame slots every iteration, which looked like the main cost - but across the corpus
+this compiler uses **less** frame memory than `clang -O0` (6.7% against 25.4%) and fewer frame instructions,
+because clang -O0 spills everything it has and the corpus is mostly straight-line code. The slot mechanism is
+real where a loop keeps its counters there (`M178`/`M184`), and it is not what makes the corpus 1.43x.
+`lea` is likewise *lower* than clang's, so address arithmetic is not the problem either.
+
+**What is left to measure is why each copy exists**, and the classes are distinguishable: an ABI argument
+move after a `call`, the prologue's `Incoming` moves, a `mov` before a binary operation whose destination and
+left operand were given different registers (an allocator that does not coalesce), and a `mov` that is part of
+a canonicalisation. The census cannot tell those apart - it counts shapes, not reasons - so the next
+instrument classifies the 2 120 by their neighbours.
+
 ### M208 - 2026-12-01 - two `static` locals of one name were one object, silently
 
 Comparing this compiler's level 0 against `clang -O0` - which is a comparison of two *back ends* at their
