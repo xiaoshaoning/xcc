@@ -786,6 +786,32 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M202 - 2026-12-01 - the parser, attributed to the line that calls the body
+
+`M201` left `parse` at 1 583 865 as the largest unsplit thing. Counters at each seam, one run each:
+
+| seam | allocations | share of parse |
+|---|---|---|
+| `external_declaration`, called per top-level thing | 1 583 855 | **100%** |
+| - `declaration`, the declarator | 90 620 | 6% |
+| - `function_body` | **1 054 275** | **67%** |
+| - ...of which `block_body`, the statements | **1 037 978** | 98% of the body |
+| everything else (object declarators, typedefs, the top-level loop) | ~439 000 | 28% |
+
+So the parser's cost is where it was always going to be - the statements of function bodies - and the
+"everything else" bucket is the declarators of objects and typedefs, which is 2 606 functions' worth of
+signatures plus every global.
+
+**Nothing was changed here**, and the entry says so rather than leaving a reader to wonder: this milestone is
+the attribution, because the next step needs to know that the cost is inside `statement`, not in the
+declarator, the ABI shaping, or the CIR builder at the end of a body. That is a 4-minute measurement and it
+saves a guess.
+
+**The interesting number is the one it rules out**: `function_body` does a lot before the statements - the
+parameter prologue, the hidden result buffer, the ABI shaping of every parameter type, the CIR function and
+its entry block - and all of that together is 16 297 allocations, 1.5% of the body. The parser is not paying
+for its ABI work or its bookkeeping; it is paying for C statements.
+
 ### M201 - 2026-12-01 - the front end split, and a copy made to answer a question about four names
 
 The front end was the last stage never split, and after `M200` it was the largest unknown: preprocess
