@@ -786,6 +786,59 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M201 - 2026-12-01 - the front end split, and a copy made to answer a question about four names
+
+The front end was the last stage never split, and after `M200` it was the largest unknown: preprocess
+1 706 609 and parse 1 583 864, 55% of what was left. Three counters inside `pp::preprocess` and a look at
+its loop:
+
+| | allocations | share of preprocess |
+|---|---|---|
+| `preprocessor.run()` | 1 652 668 | 97% |
+| reading and lexing every file | 51 460 | 3% |
+| handing the pieces back out | 2 259 | 0.1% |
+
+Inside `run()`, two more counters around the per-token work:
+
+| | allocations |
+|---|---|
+| `emit` (the token is kept or expanded) | 834 520 |
+| `next` (the work queue) | 0 |
+| the line lookup for a directive | 0 |
+
+**Lexing is allocation-cheap** - a file becomes one `Vec<Token>` that grows geometrically, and a token's
+spelling is an interned `Symbol`, so neither the token count nor the identifier count shows up as
+allocations. What *did* show up was one line at the top of `predefined`:
+
+```rust
+let spelling = self.spell(raw.token.text).to_owned();
+```
+
+`predefined` is asked about **every identifier token**, to find out whether it is `__LINE__`, `__FILE__`,
+`__DATE__`, `__TIME__` or `__has_builtin` - and it copied the spelling before asking. Eight hundred
+thousand `String`s to compare against four names.
+
+**The fix is a guard**: every predefined name begins with `_`, and almost no identifier does, so one byte
+comparison answers "could this possibly be one" and the copy happens only for the tokens where it might.
+
+**Measured**, `sqlite3.c` at `--opt-level=2`:
+
+| | before | after |
+|---|---|---|
+| whole compile, allocations | 6 007 835 | **5 609 223** |
+| preprocess | 1 706 609 | **1 308 003** |
+| ratchet, preprocess of a three-line program | 306 | **299** |
+| ratchet, thirty blocks | 6 235 | **6 128** |
+| ratchet, 200 statements | 7 881 | **7 268** |
+
+**The read went in a straight line for once**: the stage, then the function inside it (97%), then the loop
+inside that (51% in one call), then one line of that call. Every step was a measurement, and the last one
+was a line that answered a question with a copy.
+
+**What is left in the front end** is now `parse` at 1.58 million and the rest of `run()` at about 818 000,
+neither of which has been split. The preprocessor's remainder is the directive and expansion paths; the
+parser's is the CIR builder, and both are guesses until measured.
+
 ### M200 - 2026-12-01 - the liveness fixpoint stopped building a tree per block
 
 `M197` named this one and `M198`/`M199` only took bites out of its surroundings: `Positions::new` built

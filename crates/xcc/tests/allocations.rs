@@ -59,10 +59,12 @@ static ALLOCATOR: Counting = Counting;
 
 const SOURCE: &str = "int main(void) { int a = 1; return a; }\n";
 
-/// Six hundred and two measured; the ceiling is what a doubling would break.
-const MOST_TO_PREPROCESS: u64 = 600;
-/// Eight hundred and thirty-six measured.
-const MOST_TO_COMPILE: u64 = 1_100;
+/// **299 measured**, and 306 before `M201`: the preprocessor copied every identifier's spelling to ask
+/// whether it was a predefined name, so this number tracked the identifier count. The ceiling is 33% above
+/// the measurement, which is what a regression of that shape would break.
+const MOST_TO_PREPROCESS: u64 = 400;
+/// **551 measured**, 559 before `M201`.
+const MOST_TO_COMPILE: u64 = 700;
 
 /// A function with **many blocks**: an if-chain of thirty arms, each with its own block, so a
 /// per-block collection costs what it costs in real code. The three-line program above has two
@@ -115,14 +117,14 @@ int main(void) { return f(1, 2, 3); }
 /// and it is a per-*statement* guard: a per-block map costs thirteen allocations, which fits inside any
 /// headroom this file carries. The assertion's message says so, because a gate must not name a cost it
 /// cannot see.
-const MOST_FOR_MANY_BLOCKS: u64 = 6_350;
+const MOST_FOR_MANY_BLOCKS: u64 = 6_300;
 
-/// **7 881 measured**, with the headroom the other ceilings carry. The history is the same shape as the
+/// **7 268 measured**, with the headroom the other ceilings carry. The history is the same shape as the
 /// thirty-block one and tells the same story: 23 573 (its first measurement), 18 353 when the verifier
 /// stopped collecting an operand list per instruction (`M192`), 15 544 when the passes' own builders did
 /// (`M193`), and 10 338 when the verifier's *other* half - the "is it defined" walk - stopped doing it
 /// too (`M194`). Four measurements of one defect's removal, one per place it was hiding.
-const MOST_FOR_A_LONG_FUNCTION: u64 = 8_050;
+const MOST_FOR_A_LONG_FUNCTION: u64 = 7_500;
 
 /// **One test, not three.** The counting allocator sees every thread, and `cargo test` runs test
 /// functions in parallel - so two of them measure each other, and the first version of this file

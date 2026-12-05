@@ -1703,6 +1703,14 @@ impl Preprocessor<'_> {
 
     /// The macros the language defines itself: `__FILE__`, `__LINE__`, and the standard's.
     fn predefined(&mut self, raw: &Raw) -> Option<Vec<Raw>> {
+        // **Every predefined name begins with `_`, and almost no identifier does.** `to_owned()` on the
+        // spelling was the first thing this did, for *every* identifier token in the program - 834 520
+        // allocations for `sqlite3.c`, the largest single item in the preprocessor (`M201`). The guard
+        // costs one byte comparison and removes the copy for the identifiers that are the whole point of
+        // a program having identifiers.
+        if !self.spell(raw.token.text).starts_with('_') {
+            return None;
+        }
         let spelling = self.spell(raw.token.text).to_owned();
         if spelling == "__has_builtin" {
             return self.has_builtin(raw);
