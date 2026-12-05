@@ -786,6 +786,39 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M211 - 2026-12-01 - the copies are the instruction set, and the first attempt at them crashed
+
+`M210` said 41% of the copies were "the allocator's own choice" and named live-range splitting as the fix.
+This milestone tried the contained version of it and **reverted it**, twice.
+
+**The first version was unsound and the microbenchmark caught it.** The rule was: when a hint's register is
+taken, hand it over if the hint value's last *read* in layout order has passed. That is wrong in a loop, and
+wrong in exactly the way `M184` recorded: the last read in layout order comes **before** the definition, so a
+value the loop carries looked dead. The microbenchmark segfaulted, and a three-line program returned the wrong
+exit code.
+
+**The sound version is inert, and that is the real answer.** A value is dead after a position when its last
+read has passed *and* it is not live out of the block the position is in - `liveness` already computes those
+sets, so the rule is sound. It also never fires: the only intervals long enough to make the hint fail are
+long *because* `live_out` extended them, so "extended" and "carried" are the same fact, and the handover's
+condition contradicts its own reason for existing.
+
+**And that is because the copies are not the allocator's choice after all.** `dst = left OP right` has to put
+`left` into `dst`'s register before the operation, because x86's two-operand forms read and write the same
+register. The copy is avoidable only when `left` dies at that operation - and those are already coalesced,
+since the expiry rule (`end <= start`) frees the register first. So of the 1 126 copies `M210` attributed to
+"uncoalesced", the ones that *can* be removed already are, and the rest are what a two-operand instruction set
+costs when the operand is still live. `clang -O0` emits only 75 of them because it keeps its values in memory
+and computes each operation into a fresh register: it pays 34.9% frame access to our 7.9% instead.
+
+**So the census's `copy` column is not a list of defects**, and `M210`'s "41% is the allocator's choice" was a
+misreading of its own number. What it does say, with the frame-access column beside it, is that this compiler
+keeps values in registers and pays copies for it, while `clang -O0` keeps them in memory and pays accesses -
+and the thing worth reducing is neither, but the sum: **13 559 instructions against 9 503**.
+
+**The next column to explain is `arith`, at 2 651 against `clang -O0`'s 757 - 3.5x**, which no per-operation
+model explains yet.
+
 ### M210 - 2026-12-01 - why each copy exists, answered by the encoder instead of guessed from the disassembly
 
 `M209` counted 2 120 register copies in the corpus and could not say why each exists. Its own note named
