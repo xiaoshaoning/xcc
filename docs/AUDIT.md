@@ -799,14 +799,14 @@ property of the code and this one will be wanted again.
 |---|---|---|---|---|---|
 | total | 13 559 | 100% | 9 503 | 100% | **1.43x** |
 | **copy (`mov %r, %r`)** | **2 120** | **15.6%** | 75 | 0.8% | **28x** |
-| arith | 2 651 | 19.6% | 916 | 9.6% | 2.89x |
+| arith | 2 651 | 19.6% | 757 | 8.0% | 3.5x |
 | extend (`movslq`, `movzx`) | 1 848 | 13.6% | 343 | 3.6% | 5.4x |
 | mov imm/other | 1 471 | 10.8% | 267 | 2.8% | 5.5x |
 | frame setup | 1 819 | 13.4% | 2 383 | 25.1% | 0.76x |
-| frame-relative memory | 908 | 6.7% | 2 411 | 25.4% | 0.38x |
-| control | 1 251 | 9.2% | 1 488 | 15.7% | 0.84x |
-| lea | 466 | 3.4% | 617 | 6.5% | 0.76x |
+| frame access (any instruction) | 1 077 | 7.9% | 3 320 | 34.9% | 0.32x |
+| control | 1 251 | 9.2% | 1 466 | 15.4% | 0.85x |
 | mem write | 520 | 3.8% | 147 | 1.5% | 3.5x |
+| lea | 297 | 2.2% | 111 | 1.2% | 2.7x |
 | mem read | 91 | 0.7% | 218 | 2.3% | 0.42x |
 
 **One anomaly, and it is most of the gap**: `clang -O0` emits **75** register-to-register copies in 422

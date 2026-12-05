@@ -51,8 +51,12 @@ def classify(ins):
             c["frame"] += 1
         elif mn.startswith("movs") or mn.startswith("movz"):
             c["extend"] += 1
-        elif mn.startswith("mov") and FRAME.search(arg):
-            c["frame mem"] += 1
+        elif FRAME.search(arg):
+            # **Any instruction that touches the frame**, not only a `mov`: `cmp (%rsp),%rax` and
+            # `add (%rbp),%rax` are frame traffic as much as a load is, and counting only the moves
+            # made this class understate both compilers by however much arithmetic reads memory
+            # (`M210`).
+            c["frame access"] += 1
         elif mn == "lea":
             c["lea"] += 1
         elif mn.startswith("mov"):
@@ -74,6 +78,40 @@ def classify(ins):
     return c
 
 
+def self_test():
+    """**The classifier, checked against instructions whose class is not a matter of opinion.**
+
+    A regex over a disassembly is a measurement like any other, and the numbers it produces went into
+    `AUDIT.md`. If a later change to the patterns quietly moved an instruction between classes, the census
+    would say so with a different table and nobody would know which of the two was wrong.
+    """
+    cases = [
+        (("push", "%rbx"), "frame"),
+        (("sub", "$0x40,%rsp"), "frame"),
+        (("ret", ""), "frame"),
+        (("movslq", "%ebx,%rbx"), "extend"),
+        (("movzx", "%al,%eax"), "extend"),
+        (("mov", "%rbx,%rsi"), "copy"),
+        (("mov", "%rbx,%rbx"), "copy (self)"),
+        (("mov", "0x20(%rsp),%rax"), "frame access"),
+        (("cmp", "(%rbp),%rax"), "frame access"),
+        (("mov", "(%rax),%rdx"), "mem read"),
+        (("mov", "%rdx,(%rax)"), "mem write"),
+        (("mov", "$0x1,%eax"), "mov imm/other"),
+        (("lea", "0x4(%rax),%rbx"), "lea"),
+        (("imul", "$0x4,%rax,%rbx"), "arith"),
+        (("cmp", "%rax,%rbx"), "arith"),
+        (("jne", "0x20 <f+0x20>"), "control"),
+        (("call", "0x100 <printf>"), "control"),
+    ]
+    for ins, expected in cases:
+        got = classify([ins])
+        got.pop("total", None)
+        winner = max(got, key=got.get) if got else "nothing"
+        assert winner == expected, "{}: expected {}, got {}".format(ins, expected, winner)
+    print("classifier: {} cases ok".format(len(cases)))
+
+
 def main():
     me = os.path.join("target", "release", "xcc.exe")
     if not os.path.exists(me):
@@ -93,8 +131,9 @@ def main():
         for who, obj in (("xcc", ours), ("clang", theirs)):
             for name, count in classify(instructions(obj)).items():
                 totals[who + " " + name] += count
-    keys = ["total", "frame", "frame mem", "extend", "lea", "copy", "copy (self)", "mem read",
+    keys = ["total", "frame", "frame access", "extend", "lea", "copy", "copy (self)", "mem read",
             "mem write", "mov imm/other", "arith", "control", "other"]
+    subprocess.run(["cmd", "/c", "rmdir", "/s", "/q", work], capture_output=True) if os.name == "nt" else None
     print("{} programs (both compilers accepted them)".format(programs))
     print("{:16} {:>7} {:>7}   {:>7} {:>7}   {:>10}".format("class", "xcc", "share", "clang", "share", "ratio"))
     for key in keys:
@@ -106,4 +145,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if "--self-test" in sys.argv:
+        self_test()
+    else:
+        main()
