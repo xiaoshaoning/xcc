@@ -1732,7 +1732,8 @@ make faster. What follows is ordered: **each step's claim is what the step befor
 
 ## Phase 1 - the three contenders, each tried and measured alone
 
-- [x] **1.1 `hide: Vec<Symbol>` scanned per identifier.** **Ruled out by 0.1**: `emit` is 110 ms of 2.3 s, most of it the clock reading itself. `expansion_of` does
+- [x] **1.1 `hide: Vec<Symbol>` scanned per identifier.** **Ruled out by 0.1**: `emit` is 110 ms of 2.3 s - its own work, not the instrument, which sits outside
+      the measured interval and inflates `run()`'s total instead. `expansion_of` does
       `raw.hide.contains(&raw.token.text)` for every `Ident` - a linear scan of a vector that is
       empty for source tokens and short for expansions. Measure first: if `expansion_of` is not a
       large share of `emit`, this is not it.

@@ -803,10 +803,17 @@ allocation count. Two `Instant`s inside `pp::preprocess` and a few around its di
 | handing the pieces back out | 20 ms | 2% |
 
 **The allocations said `emit` (51% of them); the time says `directive` (52%), and inside it `#include`
-(44%).** Those are different answers, and only measuring both could tell them apart - which is exactly why
-the plan put time first. A second caution the numbers carry: `emit` is called 2.2 million times, and two
-`Instant` reads per call cost about what the measurement reported, so **`emit`'s 110 ms is mostly the
-instrument**; the sparse counters (`directive`, once per directive) are the trustworthy ones.
+(44%).** Those are different answers about different quantities - allocations are work *reserved*, time is
+work *done* - and only measuring both could tell them apart, which is exactly why the plan put time first.
+
+**And the instrument's own cost was written down wrong here first.** This paragraph said "`emit`'s 110 ms is
+mostly the instrument", and that is **false**: the clocks sit *outside* the measured interval
+(`let clock = now(); emit(raw); emit_time += clock.elapsed();`), so `emit`'s number is its own work. The
+instrument's cost lands in `run()`'s total instead. How much: a bare `Instant::now()` measured **44 ns**
+when the test's loop chained each read to the previous one, which is the pessimistic case - in the real loop
+the reads are independent and cheaper - so 2.36 million tokens x three clock operations is somewhere between
+**100 and 300 ms** of the 957. The arithmetic closes either way: 688 (directives) + 110 (emit) + the clocks
++ the rest is 957.
 
 **Why `#include` costs 587 ms for 751 inclusions**: `read_file` does, per inclusion,
 
