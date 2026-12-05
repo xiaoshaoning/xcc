@@ -794,8 +794,13 @@ This milestone tried the contained version of it and **reverted it**, twice.
 **The first version was unsound and the microbenchmark caught it.** The rule was: when a hint's register is
 taken, hand it over if the hint value's last *read* in layout order has passed. That is wrong in a loop, and
 wrong in exactly the way `M184` recorded: the last read in layout order comes **before** the definition, so a
-value the loop carries looked dead. The microbenchmark segfaulted, and a three-line program returned the wrong
-exit code.
+value the loop carries looked dead. The microbenchmark **segfaulted**, which was the evidence.
+
+This paragraph first added "and a three-line program returned the wrong exit code", and that was **false**:
+the program returns `f()` which is `1`, the run printed `exit=1`, and the note beside it in the same output
+said "(expect 1)". Nobody misread the compiler - I misread my own log, and wrote a second symptom into the
+record that had not happened. One observation was enough; a second one that was wrong is a small example of
+the failure this file keeps counting.
 
 **The sound version is inert, and that is the real answer.** A value is dead after a position when its last
 read has passed *and* it is not live out of the block the position is in - `liveness` already computes those
