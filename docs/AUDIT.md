@@ -786,6 +786,37 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M206 - 2026-12-01 - the cache asked one call too late
+
+`M205`'s review left the include path at two costs: **172 ms for `Includes::read`** and 204 ms of
+per-inclusion bookkeeping. The first one had an obvious cause - the cache was consulted *inside* `read_file`,
+and `include` had already read the file and copied its text by then, so a cache hit saved the lexing and
+still paid the disk.
+
+The fix moves the decision to the caller: `include` asks the cache **before** calling `Includes::read`, and a
+hit does not touch the file at all. It can, because the only thing a hit needs that the cache does not hold
+is `logical` - the name as the source spelled it - and that is a clone of a string already in hand. The
+cached-inclusion path became `push_cached`, and **`read_file` lost its own cache lookup**, which after the
+move could no longer be reached: it is now only the miss path, which is what its name says.
+
+**Measured by the breakdown**, `sqlite3.c`, 751 inclusions, 584 hits:
+
+| | before the cache | cache in `read_file` | cache in `include` |
+|---|---|---|---|
+| `Includes::read` | - | 172 ms | **51-58 ms** |
+| lexing and enqueuing, per inclusion | - | 204 ms | 175-210 ms (misses only) |
+| the include path's total | **587 ms** | 376 ms | **~261 ms** |
+
+**And the stopwatch agrees this time**, over three runs against a single measurement before: `xcc -E`
+**855 / 906 / 897 ms** against **965** before both steps. `M204` could not see its own 210 ms in that noise;
+the second 115 ms is visible because it is measured against a lower baseline and the three runs are
+consistent.
+
+**What is left in the include path is the miss path**: 168 files whose text is read, copied into a
+`SourceFile` (with its line table), spliced into a `Prepared`, and lexed - once each, which is what reading
+168 files costs. The per-inclusion cost that remains is a `SourceFile` clone (text and line table) per hit,
+which is the next thing the breakdown would have to separate from the enqueueing.
+
 ### M205 - 2026-12-01 - the cache cost 17.7 MB and had three copies of one conversion
 
 Reviewing `M204`'s cache meant reading the path it duplicated. Three findings.

@@ -659,6 +659,33 @@ impl Preprocessor<'_> {
         self.read_file(None);
     }
 
+    /// **A file already lexed, on its way into the queue.** The text, the line table and the tokens are
+    /// reused; only the file index changes, and that is applied as each token enters the queue. The `Rc`
+    /// is cloned, not its contents.
+    ///
+    /// This is called from `include`, *before* the file is read - so a cache hit does not touch the disk.
+    /// The cache used to be consulted inside `read_file`, which is after `Includes::read` had already read
+    /// and copied the bytes; `M204` measured that at 172 ms of the 376 ms the include path still cost.
+    fn push_cached(
+        &mut self,
+        physical: String,
+        logical: String,
+        cached: std::rc::Rc<(SourceFile, Vec<Token>)>,
+    ) {
+        let (source, tokens) = &*cached;
+        let file = self.files.len() as u16;
+        self.files.push(FileEntry {
+            physical,
+            logical,
+            source: source.clone(),
+            line_offset: 0,
+            last_line: 0,
+        });
+        for token in tokens.iter().rev() {
+            self.pending.push_front(raw_of(token, file));
+        }
+    }
+
     /// Lex file `physical` (or the root when `None`) and put its tokens in front of the queue.
     fn read_file(&mut self, include: Option<(String, String, String)>) {
         let is_include = include.is_some();
@@ -673,28 +700,9 @@ impl Preprocessor<'_> {
             }
             Some(found) => found,
         };
-        // **A file already lexed, and this is the whole point of the cache**: the text, the line
-        // table and the tokens are reused; only the file index changes, and that is applied as each
-        // token enters the queue. The `Rc` is cloned, not its contents.
-        if let Some(cached) = self.lexed_files.get(&physical).cloned() {
-            let (source, tokens) = &*cached;
-            // **No `is_include` test here, and that is a fact rather than an omission**: only includes
-            // are ever cached (the root is not), so reaching this line means the file is being
-            // included. It said `if is_include { … } else { 0 }` first - a branch whose false arm could
-            // never be taken, which reads as "a hit might be the root" and is not true.
-            let file = self.files.len() as u16;
-            self.files.push(FileEntry {
-                physical,
-                logical,
-                source: source.clone(),
-                line_offset: 0,
-                last_line: 0,
-            });
-            for token in tokens.iter().rev() {
-                self.pending.push_front(raw_of(token, file));
-            }
-            return;
-        }
+        // **No cache lookup here**: it lives in `include`, before the file is read, so reaching this
+        // function means the file is not cached. This used to consult the cache itself, which was one
+        // place too late to save the disk read (`M206`).
         let source = SourceFile::new(physical.clone(), text);
         let prepared = Prepared::new(source.text());
         let lexed = lex::lex(&prepared, &physical, self.interner);
@@ -1398,6 +1406,14 @@ impl Preprocessor<'_> {
         for candidate in candidates {
             if self.once.contains(&candidate) {
                 return; // included before, and that file said `#pragma once`
+            }
+            // **Asked before the read**, because a hit means the bytes are not needed at all: the
+            // tokens and the text are here already, and only `logical` - the name as the source spelled
+            // it - has to be made fresh, which costs a clone.
+            if let Some(cached) = self.lexed_files.get(&candidate).cloned() {
+                self.depth += 1;
+                self.push_cached(candidate, name.clone(), cached);
+                return;
             }
             if let Some(text) = self.includes.read(&candidate) {
                 let logical = name.clone();
