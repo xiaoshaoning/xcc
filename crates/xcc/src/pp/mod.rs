@@ -528,6 +528,20 @@ struct Raw {
     invoked_at: Option<Site>,
 }
 
+/// **A file as the cache keeps it**: its text and its tokens, lexed once.
+///
+/// A named structure rather than the `(SourceFile, Vec<Token>)` it was first written as - the tuple said
+/// what the pieces are and nothing about what they are *together*, and it appeared in two signatures
+/// (`M207`).
+///
+/// The invariant that makes it cacheable: **a token's span is relative to its own file, and the file index
+/// is not in it**. Two inclusions of one file differ in that index alone, which is why one lexed copy can
+/// serve both - `raw_of` applies the index as each token enters the queue.
+struct LexedFile {
+    source: SourceFile,
+    tokens: Vec<Token>,
+}
+
 /// **One token on its way into the queue.** The lexer numbers bytes within one file and cannot know
 /// *which* file, so the file index and the span's copy of it are applied here - once, because a
 /// `PpToken` that gains a field must not need three places updated (`M205`).
@@ -624,7 +638,7 @@ struct Preprocessor<'a> {
     /// of a 1.3-second preprocess (`M203`). What differs between two inclusions of one file is the
     /// `file` index its spans carry, so the tokens are cached and that index is applied here. An
     /// `Rc` rather than a clone, because a clone would be the cost the cache exists to avoid.
-    lexed_files: HashMap<String, std::rc::Rc<(SourceFile, Vec<Token>)>>,
+    lexed_files: HashMap<String, std::rc::Rc<LexedFile>>,
     /// The file the token being read came from.
     current: u16,
     /// How many includes deep we are, for the budget.
@@ -666,13 +680,8 @@ impl Preprocessor<'_> {
     /// This is called from `include`, *before* the file is read - so a cache hit does not touch the disk.
     /// The cache used to be consulted inside `read_file`, which is after `Includes::read` had already read
     /// and copied the bytes; `M204` measured that at 172 ms of the 376 ms the include path still cost.
-    fn push_cached(
-        &mut self,
-        physical: String,
-        logical: String,
-        cached: std::rc::Rc<(SourceFile, Vec<Token>)>,
-    ) {
-        let (source, tokens) = &*cached;
+    fn push_cached(&mut self, physical: String, logical: String, cached: std::rc::Rc<LexedFile>) {
+        let LexedFile { source, tokens } = &*cached;
         let file = self.files.len() as u16;
         self.files.push(FileEntry {
             physical,
@@ -739,8 +748,13 @@ impl Preprocessor<'_> {
         // **Stored after it worked**, not before: a file whose lexing produced diagnostics is not cached,
         // so the diagnosis happens every time it is included rather than once and then silently.
         if let Some((key, source)) = for_cache {
-            self.lexed_files
-                .insert(key, std::rc::Rc::new((source, lexed.tokens)));
+            self.lexed_files.insert(
+                key,
+                std::rc::Rc::new(LexedFile {
+                    source,
+                    tokens: lexed.tokens,
+                }),
+            );
         }
     }
 

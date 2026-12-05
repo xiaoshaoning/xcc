@@ -786,6 +786,34 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M207 - 2026-12-01 - a tuple that had a name all along
+
+Reviewing `M206` meant reading `push_cached`'s signature, which said
+
+```rust
+cached: std::rc::Rc<(SourceFile, Vec<Token>)>
+```
+
+and so did the field that holds it. The tuple says what the pieces are and nothing about what they are
+**together** - which the prose already called "a file as the cache keeps it". `LexedFile` is that name, in
+one place, and its doc comment carries the invariant that makes the cache sound:
+
+> a token's span is relative to its own file, and the file index is not in it; two inclusions of one file
+> differ in that index alone, which is why one lexed copy can serve both.
+
+**That invariant was worth writing down for its own sake.** It is the whole argument for the cache, it lived
+only in the head of whoever wrote `M204`, and a later change that put a file index *into* a token span - or
+made spans relative to something else - would have silently turned one correct inclusion into two wrong
+ones.
+
+Checked while reviewing, and left alone: the `#pragma once` test comes before the cache in `include`, so a
+file that says `once` still short-circuits; `depth` is incremented on both paths and decremented at an
+included file's `Eof`, which the cached tokens carry like any others; `logical` is the source-spelled name on
+both paths; and no other caller reaches `read_file` with an include.
+
+**Nothing was changed in behaviour**: the ratchet is identical (299 / 551 / 6 128 / 7 268), `sqlite3.c` still
+compiles, and the suites are green - which is what a rename should cost.
+
 ### M206 - 2026-12-01 - the cache asked one call too late
 
 `M205`'s review left the include path at two costs: **172 ms for `Includes::read`** and 204 ms of
