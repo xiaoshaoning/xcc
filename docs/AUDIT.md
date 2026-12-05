@@ -786,6 +786,48 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M212 - 2026-12-01 - the arithmetic column, split by mnemonic and width, and the site M185 missed
+
+`M211` left `arith` at 2 651 against `clang -O0`'s 757 unexplained. Split by mnemonic and operand width
+(the register name in the argument says the width) over the same 422 programs:
+
+| mnemonic | width | xcc | clang -O0 | ratio |
+|---|---|---|---|---|
+| `add` | 64 | 1 284 | 626 | 2.05x |
+| **`cmp`** | **64** | **484** | **24** | **20x** |
+| **`cmp`** | **32** | **0** | **141** | - |
+| `sub` | 64 | 278 | 467 | 0.6x |
+| `test` | 64 | 228 | 0 | - |
+| `xor` | 64 | 145 | 1 | 145x |
+| `and` | 64 | 67 | 4 | 17x |
+| `setne` | 64 and 8 | 119 | 2 | - |
+| `shl` | 32 | 4 | 40 | 0.1x |
+| `idiv`, `neg`, `sar`, `shr` | 64 | 138 | 9 | 15x |
+
+**The comparison column is the finding**: 484 comparisons at width 64 and **none** at width 32, against
+clang's 24 at 64 and 141 at 32. This compiler compares 32-bit values as 64-bit ones.
+
+**That is the site `M185` missed.** That milestone made `binary`, `shift`, `unary` and `binary_immediate`
+width-aware and stopped there - it did not touch `compare` or `compare_flags`, whose only prefix call is
+`self.prefix_w(...)` taken unconditionally.
+
+**And the fix is not the one `M185` was.** There the *encoder* had the `size` in hand and ignored it. Here the
+width is not in the operation at all: `Op::Compare` carries a `size`, but **`BlockTerm::BranchCompare` does
+not** - the terminator prints as `BranchCompare { op: Less, left: %r8, right: Immediate(40000000), signed:
+true, then: 2, otherwise: 4 }` with no width anywhere - so the encoder cannot know whether the operands are
+32-bit and must assume the canonical 64. A 32-bit `cmp` is needed, and it needs a width the lowering decides
+and the terminator carries.
+
+**The consequence is twice the cost it looks.** A 64-bit comparison of a 32-bit value is only correct if the
+value is canonical, so every comparison is fed by a `movslq` - and the `extend` column of the census is 1 848
+against clang's 343, 13.6% of everything this compiler emits. Two anomalies, one cause:
+
+> a comparison that does not know its width needs its operands widened, and widening is an instruction.
+
+**Not changed here.** The change touches `BlockTerm`, the lowering that builds it, and the encoder's two
+comparison paths - and it is measurable the day it lands: `cmp` at width 32 should appear, `extend` should
+fall, and the total should move in a corpus whose programs compare things more often than they add.
+
 ### M211 - 2026-12-01 - the copies are the instruction set, and the first attempt at them crashed
 
 `M210` said 41% of the copies were "the allocator's own choice" and named live-range splitting as the fix.
