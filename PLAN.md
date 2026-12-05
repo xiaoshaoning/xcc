@@ -1702,3 +1702,69 @@ highlighting against a real lexer". Only what is specific to C belongs here:
 - `L"..."` / `u8"..."` prefixes belong to the literal;
 - `'a'` versus `'AB'` (multi-character constants);
 - digraphs `<:`, `%:`, `<%` are punctuation, not brackets.
+
+---
+
+# The preprocessor: 6.2x slower than clang's, and the work that follows from it
+
+Measured `2026-12-01` on `sqlite3.c` (9.66 MB), best of three, back to back:
+
+```text
+xcc -E        965 ms        clang -E      155 ms      6.2x
+xcc -c L2   2 462 ms        clang -O0   1 213 ms      2.03x
+```
+
+Preprocessing is 40-59% of a whole compile here, so it is the single largest thing we can still
+make faster. What follows is ordered: **each step's claim is what the step before it measured.**
+
+## Phase 0 - measure time, not allocations (nothing is changed in this phase)
+
+- [ ] **0.1 Time per phase inside `pp::preprocess`.** Every number we have is allocations
+      (1 288 593 for `sqlite3.c`, 97% in `run()`, 51% of that in `emit`). Allocations are not
+      time: the last fix removed 398 000 of them and its *time* effect was never measured. Four
+      `Instant`s - read/lex, `run`, `emit`, directives - printed under an env var, one run,
+      recorded in `AUDIT.md`.
+- [ ] **0.2 Tokens in, tokens out.** Count the output tokens of `-E` for both compilers. Without
+      this, "965 ms" cannot say whether we are slow per token or doing more work per token than
+      clang. The number to drive is **allocations per output token**.
+- [ ] **0.3 The per-token allocation budget**: 1 288 593 / (tokens). That is the number a gate can
+      hold and a duration cannot.
+
+## Phase 1 - the three contenders, each tried and measured alone
+
+- [ ] **1.1 `hide: Vec<Symbol>` scanned per identifier.** `expansion_of` does
+      `raw.hide.contains(&raw.token.text)` for every `Ident` - a linear scan of a vector that is
+      empty for source tokens and short for expansions. Measure first: if `expansion_of` is not a
+      large share of `emit`, this is not it.
+- [ ] **1.2 The line number, recomputed per token.** `SourceFile::position(span.start).line` is a
+      binary search per token, and the loop already carries `last_line`; the line can advance
+      instead of being searched. Cheap to try, and only worth it if 0.1 says `run`'s time is in
+      this loop rather than in lexing.
+- [ ] **1.3 Capacities.** `out: Vec<PpToken>` and each file's `Vec<Token>` grow by doubling from
+      zero; both sizes are guessable from the input's byte count. This is the change that made
+      `regalloc` cheap in allocations - but here the question is *time*, so it is measured like the
+      others and dropped if it is not visible.
+
+## Phase 2 - only if Phase 1 leaves a gap worth the risk
+
+- [ ] **2.1 `Raw` through the work queue.** Every token is a `Raw` (24 bytes plus a `Vec` when
+      expanding); `splice_front` pushes a body's tokens back into the queue. If profile-by-phase
+      puts the time in queue traffic, this is where it is.
+- [ ] **2.2 The structural question**: clang's preprocessor is one pass with a token cursor; ours
+      is a work queue with `splice_front`. Rewriting is **not** on this list - a 6x gap does not
+      justify a rewrite until Phase 1 has shown what the 6x is made of.
+
+## The gate
+
+- [ ] **G1 A per-token ratchet in `tests/allocations.rs`**: a generated source with a known token
+      count (say 20 000), ceilinged on `preprocess` allocations, so the wins stay won and a
+      regression of the `to_owned` shape fails the build.
+- [ ] **G2 Time is an observation, never a gate** - ours moved 1 800 to 2 900 ms between two runs
+      of the same command (`M168`). Every claim in `AUDIT.md` from this work quotes a **count** and
+      reports the duration with its variance.
+
+## Non-goals, stated so they are not re-litigated
+
+- Not rewriting the preprocessor (see 2.2).
+- Not SIMD, not a parallel preprocessor, not caching between compiles.
+- Not the include search: nothing has measured it as slow.
