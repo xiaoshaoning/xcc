@@ -811,12 +811,26 @@ clang's 24 at 64 and 141 at 32. This compiler compares 32-bit values as 64-bit o
 width-aware and stopped there - it did not touch `compare` or `compare_flags`, whose only prefix call is
 `self.prefix_w(...)` taken unconditionally.
 
-**And the fix is not the one `M185` was.** There the *encoder* had the `size` in hand and ignored it. Here the
-width is not in the operation at all: `Op::Compare` carries a `size`, but **`BlockTerm::BranchCompare` does
-not** - the terminator prints as `BranchCompare { op: Less, left: %r8, right: Immediate(40000000), signed:
-true, then: 2, otherwise: 4 }` with no width anywhere - so the encoder cannot know whether the operands are
-32-bit and must assume the canonical 64. A 32-bit `cmp` is needed, and it needs a width the lowering decides
-and the terminator carries.
+**And the fix is not the one `M185` was.** There the *encoder* had the `size` in hand and ignored it. Here no
+comparison operation carries a width at all:
+
+| where | what it has |
+|---|---|
+| `cir::Inst::Compare` | `ty` - the operands' type, so the width is derivable |
+| `Op::Compare` (machine) | `op`, `left`, `right`, `signed` - **no width** |
+| `Op::FloatCompare` (machine) | `op`, `left`, `right`, **`size`** |
+| `BlockTerm::BranchCompare` | `op`, `left`, `right`, `signed` - **no width** |
+| `encode::compare` | takes no `size` |
+
+**The asymmetry is the tell**: the lowering computes the width two lines before it builds `Op::Compare` -
+`let (size, signed, class) = self.scalar(*ty, span)?;` - and then drops `size` for integers while handing it
+to `FloatCompare` in the arm above. So the encoder cannot know whether a comparison's operands are 32-bit and
+must assume the canonical 64, and the fix is to carry the width through both integer comparison shapes, not
+one.
+
+This paragraph first said "`Op::Compare` carries a `size`, but `BlockTerm::BranchCompare` does not" - wrong,
+and wrong in the direction that understates the work. Reading the two structs took a minute; the sentence had
+cost a milestone.
 
 **The consequence is twice the cost it looks.** A 64-bit comparison of a 32-bit value is only correct if the
 value is canonical, so every comparison is fed by a `movslq` - and the `extend` column of the census is 1 848
