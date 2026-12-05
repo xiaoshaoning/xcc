@@ -527,6 +527,16 @@ struct Raw {
     invoked_at: Option<Site>,
 }
 
+/// **Every name `predefined` answers**, whether or not it takes an argument: `__has_builtin` is
+/// function-like and the other four are not, and all five are recognised by spelling.
+const PREDEFINED_SPELLINGS: [&str; 5] = [
+    "__has_builtin",
+    "__FILE__",
+    "__LINE__",
+    "__DATE__",
+    "__TIME__",
+];
+
 /// What a macro's parameter list says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Params {
@@ -1703,12 +1713,20 @@ impl Preprocessor<'_> {
 
     /// The macros the language defines itself: `__FILE__`, `__LINE__`, and the standard's.
     fn predefined(&mut self, raw: &Raw) -> Option<Vec<Raw>> {
-        // **Every predefined name begins with `_`, and almost no identifier does.** `to_owned()` on the
-        // spelling was the first thing this did, for *every* identifier token in the program - 834 520
-        // allocations for `sqlite3.c`, the largest single item in the preprocessor (`M201`). The guard
-        // costs one byte comparison and removes the copy for the identifiers that are the whole point of
-        // a program having identifiers.
-        if !self.spell(raw.token.text).starts_with('_') {
+        // **Two guards, and the second is the one that cannot drift.** `to_owned()` on the spelling was
+        // the first thing this did, for *every* identifier token in the program - 834 520 allocations
+        // for `sqlite3.c`, the largest single item in the preprocessor (`M201`). So: a byte comparison
+        // rejects almost every identifier, because every predefined name begins with `_` and almost no
+        // identifier does - and then **the exact list** decides, so a predefined name added tomorrow
+        // without an underscore still works, and one is never recognised by a property of its spelling.
+        //
+        // The byte check alone would have been a premise about names that lives nowhere; the list is the
+        // same fact the `match` below acts on, kept where both guards can see it.
+        if !self.spell(raw.token.text).starts_with('_')
+            || !PREDEFINED_SPELLINGS
+                .iter()
+                .any(|name| self.is_spelled(&raw.token, name))
+        {
             return None;
         }
         let spelling = self.spell(raw.token.text).to_owned();
@@ -3498,5 +3516,46 @@ valued
         );
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(spells, ["100", "101", "7", "\"other.c\""]);
+    }
+}
+
+#[cfg(test)]
+mod predefined_tests {
+    use super::*;
+
+    /// **The names `predefined` guards with are exactly the names it handles.** Both directions matter and
+    /// both are silent when wrong: a name in the list that nothing handles is dead weight, and a name
+    /// handled but absent from the list is *never expanded*, because the guard rejects it first - the
+    /// macro would simply stop working, with no diagnostic and no failing test.
+    ///
+    /// The check reads the function's own text, because that is where both facts live: `__has_builtin`
+    /// returns before the `match`, which is how the first version of this test found itself wrong.
+    #[test]
+    fn every_predefined_name_is_guarded() {
+        let source = include_str!("mod.rs");
+        let body = source
+            .split("fn predefined(&mut self, raw: &Raw) -> Option<Vec<Raw>> {")
+            .nth(1)
+            .expect("the function")
+            .split("fn has_builtin")
+            .next()
+            .expect("its end");
+        // Every `__`-prefixed name the body compares against is in the list...
+        for literal in body.split('"').skip(1).step_by(2) {
+            if literal.starts_with("__") {
+                assert!(
+                    PREDEFINED_SPELLINGS.contains(&literal),
+                    "{literal} is handled by `predefined` but missing from PREDEFINED_SPELLINGS, so the guard would reject it"
+                );
+            }
+        }
+        // ...and every name in the list is compared against by the body.
+        for name in PREDEFINED_SPELLINGS {
+            let quoted = format!("\"{name}\"");
+            assert!(
+                body.contains(&quoted),
+                "{name} is in PREDEFINED_SPELLINGS but `predefined` never answers it"
+            );
+        }
     }
 }
