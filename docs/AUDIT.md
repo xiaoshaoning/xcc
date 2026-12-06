@@ -786,6 +786,51 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M214 - 2026-12-01 - the extensions are the canonical form, and removing them is not free
+
+`M213` left the `extend` column unexplained at 1 848 against `clang -O0`'s 343. A histogram of the mnemonics
+says what the column is:
+
+| mnemonic | xcc | clang -O0 |
+|---|---|---|
+| **`movslq`** | **1 434** | 19 |
+| `movsbq` | 188 | 0 |
+| `movswq` | 6 | 0 |
+| `movzbl` / `movzwl` | 0 | 19 |
+
+Every one of them is a **signed widening**, and in this back end that is the canonical form: `M185` made an
+unsigned 32-bit write self-canonicalising (a 32-bit write clears bits 32-63, which *is* the zero extension)
+and left the signed case widening with `movslq` after **every** operation (`extend_after_write`). `clang -O0`
+emits 19 because it keeps each value at its own width in memory and never canonicalises anything.
+
+**So: try removing it.** The experiment made `extend_after_write` skip every 32-bit width, signed included, on
+the theory that the consumers are width-aware now - `M185` made the arithmetic so, and `M213` the comparisons.
+
+**It does not hold, and the gate said so in a way that leaves no doubt**:
+
+```text
+the_sdk_intrinsics_compute_what_clang_computes            FAILED
+fixed_point_square_roots_agree_with_gcc                   FAILED
+lz4_compresses_streams_and_round_trips_every_api          FAILED
+yyjson_reads_writes_and_agrees_with_clang                 FAILED
+the_corpus_agrees_through_both_back_ends                  FAILED
+a_macro_that_grows_without_end_is_refused                 FAILED
+```
+
+Six failures across four suites including **three real fixtures** - so this is not one missing width in one
+consumer; the canonical form is load-bearing in several places at once, and the places that read a 32-bit value
+as 64 bits (a slot is eight bytes, a call argument is a register, a conversion is a `Canonical`) have not been
+made width-aware.
+
+**Measured while it was in, before it was reverted**: `extend` 1 848 -> 1 344 and the corpus total 13 553 ->
+13 057, 1.43x -> 1.37x clang's. So the column is worth **496 instructions** - 3.7% of everything this compiler
+emits - and it is the price of a convention that would have to be replaced, not deleted. Reverted.
+
+**What a real fix would look like**, now that the size is known: make the *slot* store and load keep a value's
+own width (a 4-byte store and a 4-byte load rather than eight), and the call paths pass at the declared type's
+width. That is a change to the slot convention `M178`-`M184` already examined twice - and it is worth 496
+instructions, which is a smaller prize than the 1 434 the mnemonic count first suggested.
+
 ### M213 - 2026-12-01 - the comparison's width, and the hypothesis it refuted
 
 `M212`'s review found that neither integer comparison carried a width, that the lowering computed the width
