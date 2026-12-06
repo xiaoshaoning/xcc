@@ -824,11 +824,11 @@ and by home, which is where the two compilers' conventions separate:
 | | xcc | clang -O0 | ratio |
 |---|---|---|---|
 | `mov`, no memory | 3 635 (26.8%) | 338 (3.6%) | **10.75x** |
-| `mov`, frame | 908 | 2 411 (25.4%) | 0.38x |
-| `mov`, other memory | 611 | 369 | 1.66x |
+| `mov`, frame | 908 | 2 414 (25.4%) | 0.38x |
+| `mov`, other memory | 611 | 366 | 1.67x |
 | `arith`, no memory | 2 574 (19.0%) | 676 (7.1%) | **3.81x** |
-| `arith`, frame | **0** | 159 | - |
-| `arith`, other memory | 71 | 81 | 0.88x |
+| `arith`, frame | **0** | 160 | - |
+| `arith`, other memory | 71 | 80 | 0.89x |
 
 **A correction this rewrite forced**: `M209`'s review "fixed" the `lea` row from 466 vs 617 to 297 vs 111, on the
 grounds that some `lea`s had been miscounted. They had not - they were *also* frame-relative, and the old
@@ -836,6 +836,24 @@ list could only say one thing about an instruction. So the correction was the er
 is what shows it: 466 vs 617 was right, and 0.76x is the ratio. The lesson is the same one the new axis
 encodes: **when a measurement changes the compiler's convention, a table that mixes the two axes changes with
 it.**
+
+**The review found the axis measuring itself wrong.** `home` split the operand list on commas to find the
+memory operand - but a memory operand *has* commas: `0x10(%rbp,%rax,4)`. So the base register was torn away
+from its parenthesis, the parenthesis check failed, and every **indexed** frame access was counted as `other`
+memory. `clang -O0` emits four of them over the corpus; they are now `frame` (2 411 -> 2 414, `arith` frame
+159 -> 160, nothing of ours moved because this compiler emits none). The lesson is the milestone's own: the
+axis has to be read off the parentheses, not off the commas - `MEMORY` scans for the parenthesised group and
+takes its first register.
+
+It was found by the self-test, not by reasoning: the first fix widened `FRAME` to accept `(%rbp,` and the new
+case immediately failed with `('mov', '0x10(%rbp,%rax,4),%rbx'): expected mov/frame, got mov/other`, which is
+the deeper bug showing through the first one. Cases: 17 -> **20**, and the two axes are still asserted
+separately.
+
+Two smaller ones: `c["home " + h]` was accumulated for every instruction and **never read** (deleted - the
+by-home table answers what it was for), and a segment-relative operand (`%fs:0x28`, the stack-protector read)
+has no parentheses, so it counted as a **copy**; it is a `load` now. Neither compiler emits one over this
+corpus, which is exactly why the case is pinned rather than measured.
 
 **And the three real numbers this leaves**: `extend` 5.39x (unexplained, and the histogram in `M214` shows it
 is `movslq`), `arith` in registers 3.81x, and `mov` with no memory operand 10.75x - of which 2 120 are copies

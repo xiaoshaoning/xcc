@@ -33,7 +33,8 @@ import sys
 OBJDUMP = "objdump"
 CLANG = "clang"
 INS = re.compile(r"\s+[0-9a-f]+:\s+(?:[0-9a-f]{2} )+\s*(\S+)\s*(.*)")
-FRAME = re.compile(r"\(%r(sp|bp)\)")
+# The parenthesised part of an operand, whatever it holds: `(%rbp)`, `(%rsp,%rax,8)`.
+MEMORY = re.compile(r"\(([^)]*)\)")
 RMEM = re.compile(r"\(%r[a-z0-9]+(,%r[a-z0-9]+,?[0-9]?)?\)")
 ARITH = {
     "add", "sub", "and", "or", "xor", "cmp", "imul", "mul", "idiv", "div", "neg", "not", "test",
@@ -76,18 +77,26 @@ def home(arg):
     values in different places, and a table that mixes "where" into "what" measures the difference in
     convention rather than the difference in work (`M215`).
     """
-    for operand in arg.split(","):
-        if "(" not in operand:
-            continue
-        if FRAME.search(operand):
-            return "frame"
-        return "other"
-    return "none"
+    # **Not `arg.split(",")`**: a memory operand has commas of its own (`0x10(%rbp,%rax,4)`), so splitting
+    # first tears the base register away from its parenthesis and every indexed access reads as `other`
+    # memory. The parentheses are the structure; scan for them.
+    memory = MEMORY.search(arg)
+    if memory is None:
+        return "none"
+    base = memory.group(1).split(",")[0]
+    return "frame" if base in ("%rsp", "%rbp") else "other"
 
 
 def copy_kind(arg):
-    """The refinement of a `mov` with no memory operand: a copy, a self-copy, or an immediate."""
+    """The refinement of a `mov` with no memory operand: a copy, a self-copy, or an immediate.
+
+    A segment-relative operand (`%fs:0x28`, the stack-protector read) has no parentheses, so `home` calls it
+    `none` - but it is a load, not a copy, and counting it as one would inflate the column this census exists
+    to measure.
+    """
     ops = arg.split(",")
+    if "%fs:" in arg or "%gs:" in arg:
+        return "load"
     if len(ops) == 2 and ops[0].startswith("%") and ops[1].startswith("%"):
         return "copy (self)" if ops[0] == ops[1] else "copy"
     return "immediate"
@@ -99,7 +108,6 @@ def classify(ins):
         c["total"] += 1
         k, h = kind(mn, arg), home(arg)
         c["kind " + k] += 1
-        c["home " + h] += 1
         c["{} in {}".format(k, h)] += 1
         if k == "mov" and h == "none":
             c["mov " + copy_kind(arg)] += 1
@@ -130,6 +138,9 @@ def self_test():
         (("mov", "%rdx,(%rax)"), "mov", "other"),
         (("mov", "$0x1,%eax"), "mov", "none"),
         (("lea", "0x4(%rax),%rbx"), "lea", "other"),
+        (("mov", "0x10(%rbp,%rax,4),%rbx"), "mov", "frame"),
+        (("mov", "%fs:0x28,%rax"), "mov", "none"),
+        (("mov", "0x8(%rsp,%rcx,8),%rdx"), "mov", "frame"),
         (("imul", "$0x4,%rax,%rbx"), "arith", "none"),
         (("cmp", "%rax,%rbx"), "arith", "none"),
         (("jne", "0x20 <f+0x20>"), "control", "none"),
@@ -143,6 +154,7 @@ def self_test():
     assert copy_kind("%rbx,%rsi") == "copy"
     assert copy_kind("%rbx,%rbx") == "copy (self)"
     assert copy_kind("$0x1,%eax") == "immediate"
+    assert copy_kind("%fs:0x28,%rax") == "load"
     print("classifier: {} kind/home cases ok".format(len(cases)))
 
 
@@ -188,7 +200,7 @@ def main():
             print("{:18} {:7} {:6.1f}%   {:7} {:6.1f}%   {:>10}".format(
                 name, a, 100 * a / ta, b, 100 * b / tb, ratio))
     print()
-    for k in ("copy", "copy (self)", "immediate"):
+    for k in ("copy", "copy (self)", "immediate", "load"):
         a, b = totals["xcc mov " + k], totals["clang mov " + k]
         ratio = "{:.1f}x".format(a / b) if b else "-"
         print("{:18} xcc {:5}  clang {:5}   {:>10}".format("mov " + k, a, b, ratio))
