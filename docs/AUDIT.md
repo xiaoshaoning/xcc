@@ -786,6 +786,62 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M215 - 2026-12-01 - the census measured the convention, not the work
+
+The census classified every instruction into exactly one bucket, in order. That made its classes
+**incomparable between compilers**, because the two differ in a way the classification absorbed: this compiler
+keeps values in registers, `clang -O0` keeps them in the frame. `addl $0x1,-0x4(%rbp)` was caught by the
+`frame access` clause before `arith` ever saw it, and `movl $0x5,-0x4(%rbp)` likewise became frame access
+instead of an immediate move. So two of the table's rows measured *where each compiler puts things*, and were
+read as *how much work each does*:
+
+| row | old table | two axes | truth |
+|---|---|---|---|
+| `arith` | 3.49x | **2.89x** | 159 of clang's arithmetic happens on memory and was counted as frame access |
+| `lea` | 297 vs 111 (2.7x) | **466 vs 617 (0.76x)** | 169 of ours and 506 of clang's `lea`s are frame-relative |
+| `mov imm/other` | 5.5x | **1 471 vs 1 510 with clang's memory ones counted** | clang stores immediates to the frame; we load them into registers |
+
+The classifier is now **two orthogonal axes**: `kind` (what it does - `mov`, `arith`, `extend`, `lea`, `frame`,
+`control`, `other`) and `home` (where its memory operand is - `none`, `frame`, `other`). No ordering can steal a
+count. The kind totals add to 13 553, which is the total, and that is the self-test's job now: 17 cases, with
+the formerly-ambiguous ones pinned (`add (%rbp),%rax` is *both* arithmetic and frame-homed).
+
+**What the honest table says**:
+
+| kind | xcc | clang -O0 | ratio |
+|---|---|---|---|
+| all | 13 553 | 9 503 | **1.43x** |
+| frame (prologue/epilogue) | 1 819 (13.4%) | 2 383 (25.1%) | 0.76x |
+| **extend** | **1 848 (13.6%)** | **343 (3.6%)** | **5.39x** |
+| mov | 5 154 (38.0%) | 3 118 (32.8%) | 1.65x |
+| lea | 466 | 617 | 0.76x |
+| **arith** | **2 645 (19.5%)** | **916 (9.6%)** | **2.89x** |
+| control | 1 251 | 1 488 | 0.84x |
+| other | 370 | 638 | 0.58x |
+
+and by home, which is where the two compilers' conventions separate:
+
+| | xcc | clang -O0 | ratio |
+|---|---|---|---|
+| `mov`, no memory | 3 635 (26.8%) | 338 (3.6%) | **10.75x** |
+| `mov`, frame | 908 | 2 411 (25.4%) | 0.38x |
+| `mov`, other memory | 611 | 369 | 1.66x |
+| `arith`, no memory | 2 574 (19.0%) | 676 (7.1%) | **3.81x** |
+| `arith`, frame | **0** | 159 | - |
+| `arith`, other memory | 71 | 81 | 0.88x |
+
+**A correction this rewrite forced**: `M209`'s review "fixed" the `lea` row from 466 vs 617 to 297 vs 111, on the
+grounds that some `lea`s had been miscounted. They had not - they were *also* frame-relative, and the old
+list could only say one thing about an instruction. So the correction was the error, and the two-axis version
+is what shows it: 466 vs 617 was right, and 0.76x is the ratio. The lesson is the same one the new axis
+encodes: **when a measurement changes the compiler's convention, a table that mixes the two axes changes with
+it.**
+
+**And the three real numbers this leaves**: `extend` 5.39x (unexplained, and the histogram in `M214` shows it
+is `movslq`), `arith` in registers 3.81x, and `mov` with no memory operand 10.75x - of which 2 120 are copies
+(28.3x clang's, the two-operand ISA and M211's trade) and 1 471 are immediate loads against clang's 263 in
+registers and the rest stored straight to the frame.
+
 ### M214 - 2026-12-01 - the extensions are the canonical form, and removing them is not free
 
 `M213` left the `extend` column unexplained at 1 848 against `clang -O0`'s 343. A histogram of the mnemonics

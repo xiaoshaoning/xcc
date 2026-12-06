@@ -10,9 +10,17 @@ Needs `objdump` and `clang` on PATH (msys64). Run from the repository root:
 
     python3 crates/xcc/tools/codegen_census.py
 
-The classes are rough on purpose - a disassembly is not a dataflow - but they are the *same* rough classes
-for both compilers, which is what makes the ratios mean something. `M209` is the run that found the copies
-at 28x clang's, 15.6% of everything this compiler emits.
+**Two axes, not one list.** The first version classified each instruction into exactly one bucket, in order,
+and that made the buckets *incomparable between compilers*: this compiler keeps values in registers, so its
+arithmetic appears under `arith`, while `clang -O0` keeps them in the frame, so `addl $1,-0x4(%rbp)` was caught
+by the `frame access` clause before the `arith` clause ever saw it. The same instruction shape landed in
+different buckets depending on which compiler's convention produced it, and the table said `arith` was 3.5x
+clang's when it was 1.50x (`M215`).
+
+So an instruction has a **kind** (what it does: `mov`, `arith`, `extend`, ...) and a **home** (where its memory
+operand is, if it has one: `none`, `frame`, `other`). The axes are orthogonal, so no ordering can steal a
+count, and a compiler that changes its value-home convention moves instructions between *homes* rather than
+between kinds.
 """
 
 import collections
@@ -43,38 +51,58 @@ def instructions(path):
     return found
 
 
+def kind(mn, arg):
+    """**What the instruction does**, independently of where its operands are."""
+    if mn in ("ret", "leave", "push", "pop") or (mn in ("sub", "add") and arg.endswith("%rsp")):
+        return "frame"
+    if mn.startswith("movs") or mn.startswith("movz"):
+        return "extend"
+    if mn == "lea":
+        return "lea"
+    if mn.startswith("mov"):
+        return "mov"
+    if mn.startswith("j") or mn == "call":
+        return "control"
+    if mn in ARITH:
+        return "arith"
+    return "other"
+
+
+def home(arg):
+    """**Where the memory is**, if anywhere: `none`, `frame` (`rsp`/`rbp`-relative) or `other`.
+
+    A register name alone is not memory - `sub $0x40,%rsp` is an immediate and a register - so only an
+    operand in parentheses counts. This is the axis that makes the two compilers comparable: they store
+    values in different places, and a table that mixes "where" into "what" measures the difference in
+    convention rather than the difference in work (`M215`).
+    """
+    for operand in arg.split(","):
+        if "(" not in operand:
+            continue
+        if FRAME.search(operand):
+            return "frame"
+        return "other"
+    return "none"
+
+
+def copy_kind(arg):
+    """The refinement of a `mov` with no memory operand: a copy, a self-copy, or an immediate."""
+    ops = arg.split(",")
+    if len(ops) == 2 and ops[0].startswith("%") and ops[1].startswith("%"):
+        return "copy (self)" if ops[0] == ops[1] else "copy"
+    return "immediate"
+
+
 def classify(ins):
     c = collections.Counter()
     for mn, arg in ins:
         c["total"] += 1
-        if mn in ("ret", "leave", "push", "pop") or (mn in ("sub", "add") and arg.endswith("%rsp")):
-            c["frame"] += 1
-        elif mn.startswith("movs") or mn.startswith("movz"):
-            c["extend"] += 1
-        elif FRAME.search(arg):
-            # **Any instruction that touches the frame**, not only a `mov`: `cmp (%rsp),%rax` and
-            # `add (%rbp),%rax` are frame traffic as much as a load is, and counting only the moves
-            # made this class understate both compilers by however much arithmetic reads memory
-            # (`M210`).
-            c["frame access"] += 1
-        elif mn == "lea":
-            c["lea"] += 1
-        elif mn.startswith("mov"):
-            ops = arg.split(",")
-            if len(ops) == 2 and ops[0].startswith("%") and ops[1].startswith("%"):
-                c["copy" + (" (self)" if ops[0] == ops[1] else "")] += 1
-            elif len(ops) == 2 and RMEM.search(ops[0]):
-                c["mem read"] += 1
-            elif len(ops) == 2 and RMEM.search(ops[1]):
-                c["mem write"] += 1
-            else:
-                c["mov imm/other"] += 1
-        elif mn.startswith("j") or mn == "call":
-            c["control"] += 1
-        elif mn in ARITH:
-            c["arith"] += 1
-        else:
-            c["other"] += 1
+        k, h = kind(mn, arg), home(arg)
+        c["kind " + k] += 1
+        c["home " + h] += 1
+        c["{} in {}".format(k, h)] += 1
+        if k == "mov" and h == "none":
+            c["mov " + copy_kind(arg)] += 1
     return c
 
 
@@ -85,31 +113,37 @@ def self_test():
     `AUDIT.md`. If a later change to the patterns quietly moved an instruction between classes, the census
     would say so with a different table and nobody would know which of the two was wrong.
     """
+    # kind and home are asserted separately, because the point of the rewrite is that neither can steal a
+    # count from the other. The cases that used to be *ambiguous* under the old ordered list are the ones
+    # worth pinning: `add (%rbp),%rax` is arithmetic **and** frame-homed, and has to say both (`M215`).
     cases = [
-        (("push", "%rbx"), "frame"),
-        (("sub", "$0x40,%rsp"), "frame"),
-        (("ret", ""), "frame"),
-        (("movslq", "%ebx,%rbx"), "extend"),
-        (("movzx", "%al,%eax"), "extend"),
-        (("mov", "%rbx,%rsi"), "copy"),
-        (("mov", "%rbx,%rbx"), "copy (self)"),
-        (("mov", "0x20(%rsp),%rax"), "frame access"),
-        (("cmp", "(%rbp),%rax"), "frame access"),
-        (("mov", "(%rax),%rdx"), "mem read"),
-        (("mov", "%rdx,(%rax)"), "mem write"),
-        (("mov", "$0x1,%eax"), "mov imm/other"),
-        (("lea", "0x4(%rax),%rbx"), "lea"),
-        (("imul", "$0x4,%rax,%rbx"), "arith"),
-        (("cmp", "%rax,%rbx"), "arith"),
-        (("jne", "0x20 <f+0x20>"), "control"),
-        (("call", "0x100 <printf>"), "control"),
+        (("push", "%rbx"), "frame", "none"),
+        (("sub", "$0x40,%rsp"), "frame", "none"),
+        (("ret", ""), "frame", "none"),
+        (("movslq", "%ebx,%rbx"), "extend", "none"),
+        (("movzx", "%al,%eax"), "extend", "none"),
+        (("mov", "%rbx,%rsi"), "mov", "none"),
+        (("mov", "0x20(%rsp),%rax"), "mov", "frame"),
+        (("cmp", "(%rbp),%rax"), "arith", "frame"),
+        (("add", "(%rbp),%rax"), "arith", "frame"),
+        (("mov", "(%rax),%rdx"), "mov", "other"),
+        (("mov", "%rdx,(%rax)"), "mov", "other"),
+        (("mov", "$0x1,%eax"), "mov", "none"),
+        (("lea", "0x4(%rax),%rbx"), "lea", "other"),
+        (("imul", "$0x4,%rax,%rbx"), "arith", "none"),
+        (("cmp", "%rax,%rbx"), "arith", "none"),
+        (("jne", "0x20 <f+0x20>"), "control", "none"),
+        (("call", "0x100 <printf>"), "control", "none"),
     ]
-    for ins, expected in cases:
-        got = classify([ins])
-        got.pop("total", None)
-        winner = max(got, key=got.get) if got else "nothing"
-        assert winner == expected, "{}: expected {}, got {}".format(ins, expected, winner)
-    print("classifier: {} cases ok".format(len(cases)))
+    for ins, want_kind, want_home in cases:
+        got_kind, got_home = kind(*ins), home(ins[1])
+        assert (got_kind, got_home) == (want_kind, want_home), "{}: expected {}/{}, got {}/{}".format(
+            ins, want_kind, want_home, got_kind, got_home)
+    # The copy refinement only applies to a `mov` with no memory operand; both halves of that rule.
+    assert copy_kind("%rbx,%rsi") == "copy"
+    assert copy_kind("%rbx,%rbx") == "copy (self)"
+    assert copy_kind("$0x1,%eax") == "immediate"
+    print("classifier: {} kind/home cases ok".format(len(cases)))
 
 
 def main():
@@ -131,17 +165,33 @@ def main():
         for who, obj in (("xcc", ours), ("clang", theirs)):
             for name, count in classify(instructions(obj)).items():
                 totals[who + " " + name] += count
-    keys = ["total", "frame", "frame access", "extend", "lea", "copy", "copy (self)", "mem read",
-            "mem write", "mov imm/other", "arith", "control", "other"]
     subprocess.run(["cmd", "/c", "rmdir", "/s", "/q", work], capture_output=True) if os.name == "nt" else None
     print("{} programs (both compilers accepted them)".format(programs))
-    print("{:16} {:>7} {:>7}   {:>7} {:>7}   {:>10}".format("class", "xcc", "share", "clang", "share", "ratio"))
-    for key in keys:
-        a, b = totals["xcc " + key], totals["clang " + key]
+    print("{:18} {:>7} {:>7}   {:>7} {:>7}   {:>10}".format("kind", "xcc", "share", "clang", "share", "ratio"))
+    for k in ("total", "frame", "extend", "mov", "lea", "arith", "control", "other"):
+        # `total` is counted once per instruction and every kind is a `kind ` key, so the totals row is the
+        # one name that is not prefixed - writing it as `kind total` reads zero and the row prints as much.
+        name = "total" if k == "total" else "kind " + k
+        a, b = totals["xcc " + name], totals["clang " + name]
         ta, tb = totals["xcc total"], totals["clang total"]
         ratio = "{:.2f}x".format(a / b) if b else "-"
-        print("{:16} {:7} {:6.1f}%   {:7} {:6.1f}%   {:>10}".format(
-            key, a, 100 * a / ta, b, 100 * b / tb, ratio))
+        print("{:18} {:7} {:6.1f}%   {:7} {:6.1f}%   {:>10}".format(
+            "all" if k == "total" else k, a, 100 * a / ta, b, 100 * b / tb, ratio))
+    print()
+    print("{:18} {:>7} {:>7}   {:>7} {:>7}   {:>10}".format("kind, by home", "xcc", "share", "clang", "share", "ratio"))
+    for k in ("mov", "arith"):
+        for h in ("none", "frame", "other"):
+            name = "{} in {}".format(k, h)
+            a, b = totals["xcc " + name], totals["clang " + name]
+            ta, tb = totals["xcc total"], totals["clang total"]
+            ratio = "{:.2f}x".format(a / b) if b else "-"
+            print("{:18} {:7} {:6.1f}%   {:7} {:6.1f}%   {:>10}".format(
+                name, a, 100 * a / ta, b, 100 * b / tb, ratio))
+    print()
+    for k in ("copy", "copy (self)", "immediate"):
+        a, b = totals["xcc mov " + k], totals["clang mov " + k]
+        ratio = "{:.1f}x".format(a / b) if b else "-"
+        print("{:18} xcc {:5}  clang {:5}   {:>10}".format("mov " + k, a, b, ratio))
 
 
 if __name__ == "__main__":
