@@ -184,6 +184,50 @@ struct FunctionLowering<'a> {
     immediates: HashMap<Value, u64>,
 }
 
+/// The accumulator behind `XCC_ADDRESS`: one counter per reason `address` had for not folding, plus the
+/// fold itself. Debug builds only - the numbers are for a reader, not for a user (`M217`).
+pub(crate) static ADDRESS: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+/// The reasons, named once so the counter order cannot drift from the report.
+const ADDRESS_FOLDED: usize = 0;
+const ADDRESS_NOTHING_TO_FOLD: usize = 1;
+const ADDRESS_OFFSET_NOT_CONSTANT: usize = 2;
+const ADDRESS_OFFSET_TOO_WIDE: usize = 3;
+
+/// Count one outcome, if this is a debug build.
+fn note(reason: usize) {
+    #[cfg(debug_assertions)]
+    std::sync::atomic::AtomicU64::fetch_add(
+        &ADDRESS[reason],
+        1,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    #[cfg(not(debug_assertions))]
+    let _ = reason;
+}
+
+/// Print the accumulator, if the environment asked for it.
+pub fn report_addresses() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if std::env::var("XCC_ADDRESS").is_err() {
+        return;
+    }
+    let names = [
+        "folded",
+        "nothing to fold",
+        "offset not a constant",
+        "offset too wide",
+    ];
+    for (reason, name) in names.iter().enumerate() {
+        eprintln!("ADDRESS {name} {}", ADDRESS[reason].load(Relaxed));
+    }
+}
+
 impl FunctionLowering<'_> {
     fn run(&mut self, func: &Func) -> Result<(), NotYet> {
         // A call whose callee is the address of a global function is a direct call, and the address
@@ -520,6 +564,11 @@ impl FunctionLowering<'_> {
     /// end writes `base + k` for every element of an array, and x86 has a place for the `k`: folding it
     /// out of the instruction stream is what turns a byte of an initialiser from a multiply, an add
     /// and three bitcasts into one store.
+    ///
+    /// A decline is silent, which is why `XCC_ADDRESS` counts the reasons. The census found 692 `add`s
+    /// with a small displacement left in the instruction stream against `clang -O0`'s 58 (`M216`), and a
+    /// disassembly cannot say whether each one is an address the fold refused or arithmetic that was
+    /// never an address at all - only this function knows.
     fn address(&mut self, func: &Func, address: Value, _ops: &mut Vec<Op>) -> (Value, i32) {
         // The front end wraps the arithmetic in bitcasts - `pointer -> u64 -> pointer -> pointer` -
         // and every one of them is the same bits. Peeling them is what lets the addition be seen.
@@ -542,13 +591,23 @@ impl FunctionLowering<'_> {
         }) = self.defining(func, peeled)
         {
             // `base + k`, or `k + base`.
+            let mut too_wide = false;
             for (pointer, offset) in [(*left, *right), (*right, *left)] {
                 if let Some(Inst::Const { bits, .. }) = self.defining(func, offset) {
                     if let Ok(offset) = i32::try_from(*bits as i64) {
+                        note(ADDRESS_FOLDED);
                         return (pointer, offset);
                     }
+                    too_wide = true;
                 }
             }
+            note(if too_wide {
+                ADDRESS_OFFSET_TOO_WIDE
+            } else {
+                ADDRESS_OFFSET_NOT_CONSTANT
+            });
+        } else {
+            note(ADDRESS_NOTHING_TO_FOLD);
         }
         (address, 0)
     }

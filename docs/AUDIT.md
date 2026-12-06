@@ -786,6 +786,36 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M217 - 2026-12-01 - the fold is working; the 692 are not addresses
+
+`M216` left one question: of the 692 `add $small,%reg` this compiler emits against `clang -O0`'s 58, how many
+are an address the lowering's fold **declined**, and for what reason? A disassembly cannot answer that - only
+`Lowerer::address` knows - so the reasons are counted where the decision is made, gated on `XCC_ADDRESS` and
+compiled out of a release build, exactly like `M210`'s copy reasons.
+
+| outcome | count | share |
+|---|---|---|
+| **folded into a displacement** | **823** | **51.1%** |
+| nothing to fold (a plain pointer, no `+`) | 653 | 40.6% |
+| **declined: the offset is not a constant** | **134** | **8.3%** |
+| declined: the offset does not fit `i32` | 0 | 0.0% |
+| every address, 447 programs | 1 610 | |
+
+**The fold is doing its job** - half of all memory addresses carry their displacement in the instruction, and
+the "too wide" case has never happened. Only **134** of the 1 610 are refusals, which settles the question the
+milestone was built to ask: **the 692 are, with at most 134 exceptions, not addresses at all.** They are
+arithmetic that was never going to fold, and the disassembly could not tell the two apart. So `M216`'s target
+shrinks from 692 to 134 (a possible 2% of our instruction count), and the real surplus - 2 574 register-homed
+`arith` against clang's 676 - is genuine arithmetic, not addressing.
+
+**What that does not yet say** is *what* the arithmetic is, and this instrument cannot: it counts the fold's
+decisions, not the machine-level `add`s. The next one has to attribute those by their CIR origin, which means a
+reason at the site that emits `Op::Binary` rather than at the site that reads it.
+
+**A negative worth recording**: the instrument was worth building even though its answer was "not here". Two
+sessions of hypothesis about address arithmetic ended with the fold exonerated in one run of 447 programs,
+because the reason was recorded where the decision is, not inferred from the output.
+
 ### M216 - 2026-12-01 - the addressing-mode hypothesis, and where the arithmetic actually is
 
 `M215` left `arith` in registers at 2 574 against clang's 676, with clang emitting **160 arithmetic operations
