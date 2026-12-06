@@ -804,19 +804,22 @@ redefined): xcc **337 of 1 734 (19.4%)**, clang **466 of 1 420 (32.8%)**. Now th
 hypothesis predicted, and the conclusion reverses: **clang folds 13 points more of its arithmetic into memory
 operands than we do.** The distance was the whole difference between the two answers.
 
-**And the surplus is not where the story said it was.** Splitting `add`/`sub` by operand form:
+**And the surplus is not where the story said it was.** Splitting integer `add`/`sub` by operand form
+(`codegen_census.py --arith`):
 
 | form | xcc | clang -O0 | ratio |
 |---|---|---|---|
-| two registers | 209 | 214 | **0.98x** |
-| immediate | 1 059 | 589 | 1.80x |
-| - of which `+1` | 123 | 99 | 1.24x |
-| - of which a small displacement (not 1) | **692** | **58** | **11.9x** |
-| - of which wide | 1 | 4 | - |
-| - of which to `rsp`/`rbp` | 518 | 914 | **0.57x** |
+| two registers | 223 | 75 | **2.97x** |
+| immediate `+1` | 123 | 99 | 1.24x |
+| immediate `-1` | 0 | 0 | - |
+| **immediate, small displacement** | **692** | **58** | **11.93x** |
+| immediate, wide | 1 | 4 | 0.25x |
+| immediate, to `rsp`/`rbp` | 518 | 914 | **0.57x** |
+| memory destination | 71 | 0 | - |
+| memory source | 0 | 149 | 0.00x |
 
-So: register-to-register arithmetic is at **parity** with clang, the frame is **better** than clang's, and the
-entire surplus is **692 small constant displacements added into a register** - which is exactly what an
+So: the frame is **better** than clang's, clang gets **149 additions from memory for free** where we never add
+from memory at all, and the surplus is **692 small constant displacements added into a register** - which is exactly what an
 addressing mode is for, and exactly the thing the first two measurements were trying to count and could not,
 because a copy often sits between the `add` and the load (`add $0x8,%rax; mov %rax,%rbx; mov (%rbx),%rcx`)
 and a def-use rule that matches register *names* stops tracking there. That undercount is the next thing to
@@ -825,6 +828,16 @@ measure, and the fold it points at is a lowering change: `add $disp,%r; mov (%r)
 **Two lessons, both already in this file**: a lookahead distance is a parameter I chose, and the answer changed
 sign when I stopped choosing it; and the number that survives is the one with a rule behind it, not the one
 with a window.
+
+**The review then took two of the table's rows away.** This milestone's counts came from throwaway scripts in
+`/tmp`, and three of them gave three different values for the same quantity: `add`/`sub` with an immediate was
+**1 059**, **1 280** and **1 334** depending on which filter ran. The cause was a one-line classifier trick -
+`mn.rstrip("qlwb")` to strip the operand-size suffix - which turns `addsd` and `subsd` into `add` and `sub`, so
+54 *floating-point* additions were counted as integer arithmetic, and clang's 75 two-register `add`s were
+reported as **214** (the row that said "parity with clang" was reading 0.98x against a number inflated
+threefold; the truth is **2.97x**). The measurement now lives in the tool, with the mnemonics **listed** rather
+than derived and seven pinned cases, because three scripts in `/tmp` are three classifiers and none of them is
+the one in the document. `--arith` reproduces every row above.
 
 ### M215 - 2026-12-01 - the census measured the convention, not the work
 

@@ -42,6 +42,44 @@ ARITH = {
 }
 
 
+# **The integer mnemonics, listed rather than derived.** Stripping a trailing `qlwb` to find the base - the
+# first version of this measurement did that in a throwaway script - turns `addsd` and `subsd` into `add` and
+# `sub`, so 54 floating-point additions were counted as integer arithmetic in a table that then disagreed with
+# the same table computed a second way (`M216` review). A list cannot make that mistake.
+INTEGER_ADD_SUB = {"add", "addb", "addw", "addl", "addq", "sub", "subb", "subw", "subl", "subq"}
+
+ARITH_FORMS = ["register", "immediate +1", "immediate -1", "immediate small", "immediate wide",
+               "immediate, frame", "memory destination", "memory source"]
+
+
+def arith_form(mn, arg):
+    """Classify an integer `add`/`sub` by operand form, or `None` for anything else.
+
+    "immediate small" means a displacement that is not `+1`/`-1` and fits a signed byte - the form an
+    addressing mode can absorb, which is the number `M216` put at 692 against clang's 58.
+    """
+    if mn not in INTEGER_ADD_SUB:
+        return None
+    ops = [operand.strip() for operand in arg.split(",")]
+    if "(" in arg:
+        return "memory destination" if "(" in ops[-1] else "memory source"
+    if not ops[0].startswith("$"):
+        return "register"
+    if ops[-1] in ("%rsp", "%rbp"):
+        return "immediate, frame"
+    try:
+        value = int(ops[0][1:], 16)
+    except ValueError:
+        return None
+    if value >= 1 << 63:
+        value -= 1 << 64
+    if value == 1:
+        return "immediate +1"
+    if value == -1:
+        return "immediate -1"
+    return "immediate small" if abs(value) < 0x100 else "immediate wide"
+
+
 def instructions(path):
     out = subprocess.run([OBJDUMP, "-d", path], capture_output=True, text=True, errors="replace").stdout
     found = []
@@ -155,7 +193,51 @@ def self_test():
     assert copy_kind("%rbx,%rbx") == "copy (self)"
     assert copy_kind("$0x1,%eax") == "immediate"
     assert copy_kind("%fs:0x28,%rax") == "load"
+    # The forms that made three throwaway scripts disagree: the suffix, and the memory operand.
+    assert arith_form("addq", "$0x1,%rax") == "immediate +1"
+    assert arith_form("addl", "$0x8,%rax") == "immediate small"
+    assert arith_form("subq", "$0x40,%rsp") == "immediate, frame"
+    assert arith_form("addl", "$0x1,-0x4(%rbp)") == "memory destination"
+    assert arith_form("addq", "%rbx,%rax") == "register"
+    assert arith_form("addsd", "%xmm1,%xmm0") is None
+    assert arith_form("subsd", "%xmm1,%xmm0") is None
     print("classifier: {} kind/home cases ok".format(len(cases)))
+
+
+def arith_census():
+    """The `add`/`sub` forms, over the same corpus - the table behind `M216`'s 692 against clang's 58.
+
+    Separate from `main` because it answers a different question (operand *form*, not instruction *kind*), and
+    because a reader re-deriving the milestone's number needs the exact classifier that produced it, not a
+    description of it.
+    """
+    me = os.path.join("target", "release", "xcc.exe")
+    if not os.path.exists(me):
+        sys.exit("build the compiler first: cargo build --release -p xcc-cli")
+    totals = collections.Counter()
+    programs = 0
+    work = os.path.join(os.environ.get("TEMP", "/tmp"), "census-arith-{}".format(os.getpid()))
+    os.makedirs(work, exist_ok=True)
+    for path in sorted(glob.glob("tests/corpus/*.c")):
+        ours = os.path.join(work, "ours.obj")
+        theirs = os.path.join(work, "theirs.obj")
+        if subprocess.run([me, "--opt-level", "2", "-c", "-o", ours, path], capture_output=True).returncode:
+            continue
+        if subprocess.run([CLANG, "-O0", "-w", "-c", "-o", theirs, path], capture_output=True).returncode:
+            continue
+        programs += 1
+        for who, obj in (("xcc", ours), ("clang", theirs)):
+            for mn, arg in instructions(obj):
+                form = arith_form(mn, arg)
+                if form:
+                    totals[who + " " + form] += 1
+    subprocess.run(["cmd", "/c", "rmdir", "/s", "/q", work], capture_output=True) if os.name == "nt" else None
+    print("{} programs (both compilers accepted them)".format(programs))
+    print("{:22} {:>7} {:>7}   {:>10}".format("add/sub form", "xcc", "clang", "ratio"))
+    for form in ARITH_FORMS:
+        a, b = totals["xcc " + form], totals["clang " + form]
+        ratio = "{:.2f}x".format(a / b) if b else "-"
+        print("{:22} {:7} {:7}   {:>10}".format(form, a, b, ratio))
 
 
 def main():
@@ -209,5 +291,7 @@ def main():
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
         self_test()
+    elif "--arith" in sys.argv:
+        arith_census()
     else:
         main()
