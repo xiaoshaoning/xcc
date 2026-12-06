@@ -186,18 +186,27 @@ struct FunctionLowering<'a> {
 
 /// The accumulator behind `XCC_ADDRESS`: one counter per reason `address` had for not folding, plus the
 /// fold itself. Debug builds only - the numbers are for a reader, not for a user (`M217`).
-pub(crate) static ADDRESS: [std::sync::atomic::AtomicU64; 4] = [
+static ADDRESS: [std::sync::atomic::AtomicU64; 4] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
 
-/// The reasons, named once so the counter order cannot drift from the report.
-const ADDRESS_FOLDED: usize = 0;
-const ADDRESS_NOTHING_TO_FOLD: usize = 1;
-const ADDRESS_OFFSET_NOT_CONSTANT: usize = 2;
-const ADDRESS_OFFSET_TOO_WIDE: usize = 3;
+/// **The outcome and its name in one place.** The first version named the counters in one list and
+/// labelled them in another inside the report, so reordering the constants would have mislabelled the
+/// table with nothing to notice it - a fact written down twice (`M217` review).
+const ADDRESS_OUTCOMES: [(usize, &str); 4] = [
+    (0, "folded"),
+    (1, "nothing to fold"),
+    (2, "offset not a constant"),
+    (3, "offset too wide"),
+];
+
+const ADDRESS_FOLDED: usize = ADDRESS_OUTCOMES[0].0;
+const ADDRESS_NOTHING_TO_FOLD: usize = ADDRESS_OUTCOMES[1].0;
+const ADDRESS_OFFSET_NOT_CONSTANT: usize = ADDRESS_OUTCOMES[2].0;
+const ADDRESS_OFFSET_TOO_WIDE: usize = ADDRESS_OUTCOMES[3].0;
 
 /// Count one outcome, if this is a debug build.
 fn note(reason: usize) {
@@ -217,13 +226,7 @@ pub fn report_addresses() {
     if std::env::var("XCC_ADDRESS").is_err() {
         return;
     }
-    let names = [
-        "folded",
-        "nothing to fold",
-        "offset not a constant",
-        "offset too wide",
-    ];
-    for (reason, name) in names.iter().enumerate() {
+    for (reason, name) in ADDRESS_OUTCOMES {
         eprintln!("ADDRESS {name} {}", ADDRESS[reason].load(Relaxed));
     }
 }

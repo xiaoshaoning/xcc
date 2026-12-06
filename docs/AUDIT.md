@@ -816,6 +816,16 @@ reason at the site that emits `Op::Binary` rather than at the site that reads it
 sessions of hypothesis about address arithmetic ended with the fold exonerated in one run of 447 programs,
 because the reason was recorded where the decision is, not inferred from the output.
 
+**The review fixed the instrument's own duplicate.** The counters were named in one list (four `const ADDRESS_*`)
+and labelled in another, inside `report_addresses` - so reordering the constants would have printed a table with
+the names attached to the wrong numbers, and nothing would have noticed. The pairs are now one array,
+`ADDRESS_OUTCOMES: [(usize, &str); 4]`, with the constants derived from it, which is `M215`'s lesson applied to
+this file: a fact written down twice will disagree with itself. `ADDRESS` also stopped being `pub(crate)` - it
+is read by this module and nothing else.
+
+The numbers were re-derived after both edits and are identical (823 / 653 / 134 / 0), which is the property an
+instrument needs: a reader who changes nothing gets the same table.
+
 ### M216 - 2026-12-01 - the addressing-mode hypothesis, and where the arithmetic actually is
 
 `M215` left `arith` in registers at 2 574 against clang's 676, with clang emitting **160 arithmetic operations
