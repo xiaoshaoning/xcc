@@ -786,6 +786,46 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M216 - 2026-12-01 - the addressing-mode hypothesis, and where the arithmetic actually is
+
+`M215` left `arith` in registers at 2 574 against clang's 676, with clang emitting **160 arithmetic operations
+on memory** where this compiler emits none. The obvious story: clang folds the address computation into the
+instruction's addressing mode (`mov (%rax,%rcx,4),%edx`) while we compute it into a register with `add`. That
+story was written down as a hypothesis with a measurement attached, and the measurement refuted it in the
+direction nobody expects.
+
+**First attempt, and it is wrong**: "for each `add`, is the destination a memory base or index within the next
+four instructions?" Answer: xcc **96 of 1 268 (7.6%)**, clang **17 of 658 (2.6%)**. That reads as *we fold
+four times more of our arithmetic than clang does*, which is the opposite of the hypothesis and also not
+believable - four instructions is a number chosen by me, not by the code.
+
+**Second attempt, with a def-use rule instead of a window** (scan forward until the destination register is
+redefined): xcc **337 of 1 734 (19.4%)**, clang **466 of 1 420 (32.8%)**. Now the direction is the one the
+hypothesis predicted, and the conclusion reverses: **clang folds 13 points more of its arithmetic into memory
+operands than we do.** The distance was the whole difference between the two answers.
+
+**And the surplus is not where the story said it was.** Splitting `add`/`sub` by operand form:
+
+| form | xcc | clang -O0 | ratio |
+|---|---|---|---|
+| two registers | 209 | 214 | **0.98x** |
+| immediate | 1 059 | 589 | 1.80x |
+| - of which `+1` | 123 | 99 | 1.24x |
+| - of which a small displacement (not 1) | **692** | **58** | **11.9x** |
+| - of which wide | 1 | 4 | - |
+| - of which to `rsp`/`rbp` | 518 | 914 | **0.57x** |
+
+So: register-to-register arithmetic is at **parity** with clang, the frame is **better** than clang's, and the
+entire surplus is **692 small constant displacements added into a register** - which is exactly what an
+addressing mode is for, and exactly the thing the first two measurements were trying to count and could not,
+because a copy often sits between the `add` and the load (`add $0x8,%rax; mov %rax,%rbx; mov (%rbx),%rcx`)
+and a def-use rule that matches register *names* stops tracking there. That undercount is the next thing to
+measure, and the fold it points at is a lowering change: `add $disp,%r; mov (%r),…` becomes `mov disp(%r),…`.
+
+**Two lessons, both already in this file**: a lookahead distance is a parameter I chose, and the answer changed
+sign when I stopped choosing it; and the number that survives is the one with a rule behind it, not the one
+with a window.
+
 ### M215 - 2026-12-01 - the census measured the convention, not the work
 
 The census classified every instruction into exactly one bucket, in order. That made its classes
