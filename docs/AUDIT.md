@@ -800,8 +800,12 @@ says what the column is:
 
 Every one of them is a **signed widening**, and in this back end that is the canonical form: `M185` made an
 unsigned 32-bit write self-canonicalising (a 32-bit write clears bits 32-63, which *is* the zero extension)
-and left the signed case widening with `movslq` after **every** operation (`extend_after_write`). `clang -O0`
-emits 19 because it keeps each value at its own width in memory and never canonicalises anything.
+and left the signed case widening with `movslq` after **every** operation (`extend_after_write`).
+
+Why `clang -O0` needs only 19 is an **inference from its two counts**, not a thing this milestone measured:
+it emits 19 `movslq` *and* 19 `movzx*`, which is the shape of a compiler that keeps a value at its declared
+width in memory and extends it at the point of use, rather than keeping every value canonical in a register.
+The experiment below is what makes that inference worth having.
 
 **So: try removing it.** The experiment made `extend_after_write` skip every 32-bit width, signed included, on
 the theory that the consumers are width-aware now - `M185` made the arithmetic so, and `M213` the comparisons.
@@ -817,14 +821,18 @@ the_corpus_agrees_through_both_back_ends                  FAILED
 a_macro_that_grows_without_end_is_refused                 FAILED
 ```
 
-Six failures across four suites including **three real fixtures** - so this is not one missing width in one
+Seven failures across four suites including **three real fixtures** - so this is not one missing width in one
 consumer; the canonical form is load-bearing in several places at once, and the places that read a 32-bit value
 as 64 bits (a slot is eight bytes, a call argument is a register, a conversion is a `Canonical`) have not been
-made width-aware.
+made width-aware. (`the_constructs_the_slice_lowers_behave` is the seventh: the differential through both back
+ends caught it independently of `the_corpus_agrees_through_both_back_ends`.)
 
 **Measured while it was in, before it was reverted**: `extend` 1 848 -> 1 344 and the corpus total 13 553 ->
-13 057, 1.43x -> 1.37x clang's. So the column is worth **496 instructions** - 3.7% of everything this compiler
-emits - and it is the price of a convention that would have to be replaced, not deleted. Reverted.
+13 057, 1.43x -> 1.37x clang's. The experiment skipped only `size == 4`, so the **504** it removed are the
+32-bit after-write extensions; the remaining **930 of the 1 434 `movslq`s** - and all 194 of the narrow
+`movsbq`/`movswq` - come from somewhere else (`Op::Canonical` operations and conversions), which this
+milestone did not touch. So the removable part is worth **496 instructions**, 3.7% of everything this compiler
+emits, and it is the price of a convention that would have to be replaced, not deleted. Reverted.
 
 **What a real fix would look like**, now that the size is known: make the *slot* store and load keep a value's
 own width (a 4-byte store and a 4-byte load rather than eight), and the call paths pass at the declared type's
