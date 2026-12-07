@@ -1,0 +1,34 @@
+# Working notes for agents
+
+## The antivirus deletes `target/release/xcc.exe`
+
+**火绒 (Huorong) and Windows Defender treat this compiler's release binary as malicious and quarantine
+it.** The build succeeds, then the file disappears - sometimes minutes later, sometimes mid-run. The
+symptom is `FileNotFoundError: [WinError 2]` from a tool, or `No such file or directory` from a script
+that worked a moment ago.
+
+- `cargo test` binaries are **not** affected, because the test harness gets its own executable under
+  `target/debug/deps/`.
+- `target/debug/xcc.exe` is also left alone in practice; only the stripped release binary trips the
+  heuristic.
+- Restore the release binary with `cargo build --release -p xcc-cli`.
+- When a measurement has to be reproducible for a while, ask the user to close 火绒 first - the last two
+  runs of `crates/xcc/tools/random_programs.py` failed this way, one of them after 40 programs.
+- `crates/xcc/tools/random_programs.py` falls back to `target/debug/xcc.exe` for this reason and prints
+  which compiler it chose. Any other tool that shells out to the binary should do the same.
+
+**The library is the way around it**: `xcc::Compile` compiles in process, so a measurement can run
+without the CLI at all - which is how the allocation ratchet survived the periods when the binary was
+being eaten.
+
+## Measured, not assumed
+
+Numbers in `docs/AUDIT.md` are measurements with a rule behind them: an instrument lives in
+`crates/xcc/tools/`, has a `--self-test` where it classifies, and can be re-run to give the same table.
+If a milestone quotes a number, the tool that produced it is in the repository, or the milestone says it
+is not.
+
+## Every commit ends green
+
+`cargo test` for the workspace, `cargo fmt --all`, and `cargo clippy --all-targets` with and without
+`--features allocation-count`. Git identity is `xiaoshaoning <xiaoshaoning@foxmail.com>`.

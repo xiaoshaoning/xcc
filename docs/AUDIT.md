@@ -786,6 +786,38 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M218 - 2026-12-01 - three hundred programs nobody chose
+
+The corpus is 447 programs written by hand, so it can only contain bugs somebody thought of. `M208` - two
+`static` locals of one name being one object, silently - was invisible to all of it. So
+`crates/xcc/tools/random_programs.py` generates programs and asks the same question four ways: `xcc --run` at
+`--opt-level=0`, `=1`, `=2`, and the executable `clang -O0` builds. All four must print the same bytes and exit
+with the same code.
+
+The generated programs are shaped around the bugs this project has had: three `static unsigned calls` in three
+functions (the `M208` class), arrays, a struct, shifts, division and remainder by constants, `char` truncation,
+signed/unsigned mixing, function calls, and nested loops. Only defined behaviour is generated - every
+accumulator is `unsigned`, sums are masked, shifts are by 1..7, divisors are non-zero constants - because a
+program whose answer depends on undefined behaviour proves nothing about either compiler.
+
+**300 programs, 300 agreed, 0 refused, 0 mismatched** (seed 424242, 11 minutes). That is a real result and a
+small one: it says the constructs generated here are right, not that the compiler is.
+
+**Two of the three defects found were in the tool.** A generated program hung, and the cause was the
+generator: every loop used one counter `j`, so an inner loop reset the outer one's and the program never
+terminated. It looked exactly like a compiler hang for half an hour. Loops now take a counter per nesting
+depth, and every external run has a deadline - a tool that can hang is a tool nobody runs. The second was the
+refusal test: it called a negative return code "refused", which would have counted a **segmentation fault** as
+nothing to report; a refusal is a diagnostic on stderr, and a signal is now reported as a mismatch.
+
+**The third was the environment**: the antivirus quarantined `target/release/xcc.exe` mid-run, so the tool
+stopped after 40 programs with `FileNotFoundError`. It falls back to the debug binary and prints which one it
+used; `AGENTS.md` records the hazard for the next agent.
+
+**What it cannot see**, and the next thing to widen: the generator never writes a program xcc *refuses*, so
+`NotYet` paths are not exercised, and it does not randomise floating point, `long long`, or varargs - three
+places where a wrong answer would be silent too.
+
 ### M217 - 2026-12-01 - the fold is working; the 692 are not addresses
 
 `M216` left one question: of the 692 `add $small,%reg` this compiler emits against `clang -O0`'s 58, how many
