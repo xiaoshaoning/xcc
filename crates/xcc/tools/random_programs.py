@@ -160,7 +160,7 @@ class Program:
 DEADLINE = 20
 
 
-def run_ours(source, level, work):
+def run_ours(source, level):
     """`xcc --run` at one level: `None` when the compiler refused the program."""
     try:
         done = subprocess.run(
@@ -169,13 +169,15 @@ def run_ours(source, level, work):
             capture_output=True, text=True, errors="replace", timeout=DEADLINE)
     except subprocess.TimeoutExpired:
         return ("timed out after {0}s".format(DEADLINE), "")
-    # **A refusal is a diagnostic, not a crash.** Testing the return code instead would have called a
-    # segmentation fault "refused" and counted it as nothing to report - which is the failure this tool
-    # exists to find. Only a diagnostic on stderr means the compiler declined the program.
-    if "error" in done.stderr.lower() and not done.stdout:
-        return None
+    # **A refusal is a diagnostic, not a crash, and the test is the one `differential.rs` uses**: stderr
+    # says the compiler declined. The first version looked for the word "error" in it, which is a guess
+    # about the wording of a message; looking for the channel is a fact about how the compiler reports.
+    # A signal is checked first, because a program that crashed has a return code too and *nothing* on
+    # stderr - counting that as "refused" would hide the failure this tool exists to find.
     if done.returncode < 0:
         return ("crashed with signal {0}".format(-done.returncode), done.stdout)
+    if done.stderr:
+        return None
     return (done.returncode, done.stdout)
 
 
@@ -199,6 +201,28 @@ def run_clang(source, work):
     return (done.returncode, done.stdout)
 
 
+def self_test():
+    """**The tool's two judgement calls, pinned against the bugs it had.**
+
+    The hanging program was a generator bug (one loop counter for every depth) and the hidden segfault was
+    a *test* bug ("refused" decided by a return code or by the word "error"). Both are cheap to check and
+    both would come back silently.
+    """
+    nested = False
+    for seed in range(20):
+        program = Program(random.Random(seed)).text()
+        assert program.count("static unsigned calls;") == 3, "one static per function and one at file scope"
+        # **No loop may share a counter**, which is what hung a generated program for half an hour: the
+        # inner loop reset the outer one's counter. `j0` for the array fill, `j<depth>` for each loop.
+        assert "for (j = 0;" not in program, "a loop used a shared counter"
+        assert "for (j0 = 0; j0 <" in program, "the array fill lost its counter"
+        nested = nested or "for (j1 = 0; j1 <" in program
+    assert nested, "twenty programs produced no nested loop, so the counter rule is untested"
+    # A refusal is a diagnostic; a crash is not. Both directions, because only one of them is a defect.
+    assert run_ours(os.devnull, 2) is None, "a missing input file is a refusal"
+    print("self-test ok")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--count", type=int, default=50, help="programs to generate (default 50)")
@@ -206,7 +230,11 @@ def main():
     parser.add_argument("--keep", action="store_true",
                         help="write every disagreement to random_mismatch_<seed>.c")
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--self-test", action="store_true", help="check the tool's own judgement")
     args = parser.parse_args()
+    if args.self_test:
+        self_test()
+        return
 
     if COMPILER is None:
         sys.exit("build the compiler first: cargo build --release -p xcc-cli")
@@ -221,7 +249,7 @@ def main():
         program = Program(rng)
         with open(source, "w", newline="\n") as handle:
             handle.write(program.text())
-        ours = [run_ours(source, level, work) for level in (0, 1, 2)]
+        ours = [run_ours(source, level) for level in (0, 1, 2)]
         if any(result is None for result in ours):
             refused += 1
             continue

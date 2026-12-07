@@ -12,8 +12,11 @@ that worked a moment ago.
 - `target/debug/xcc.exe` is also left alone in practice; only the stripped release binary trips the
   heuristic.
 - Restore the release binary with `cargo build --release -p xcc-cli`.
-- When a measurement has to be reproducible for a while, ask the user to close 火绒 first - the last two
-  runs of `crates/xcc/tools/random_programs.py` failed this way, one of them after 40 programs.
+- When a measurement has to be reproducible for a while, ask the user to close 火绒 first. It has been
+  observed once directly: a 300-program run of `crates/xcc/tools/random_programs.py` died with
+  `FileNotFoundError` after about 40 programs because the release binary was gone. An earlier 120-program
+  run produced no output at all, which is *consistent with* the same cause and was never confirmed - do not
+  cite it as evidence.
 - `crates/xcc/tools/random_programs.py` falls back to `target/debug/xcc.exe` for this reason and prints
   which compiler it chose. Any other tool that shells out to the binary should do the same.
 

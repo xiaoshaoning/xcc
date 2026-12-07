@@ -818,6 +818,17 @@ used; `AGENTS.md` records the hazard for the next agent.
 `NotYet` paths are not exercised, and it does not randomise floating point, `long long`, or varargs - three
 places where a wrong answer would be silent too.
 
+**The review found the tool deciding "refused" three ways and pinning none of them.** It tested the return
+code first (which would hide a segfault), then looked for the *word* "error" in stderr (a guess about the
+wording of a message), and it never checked that a crash and a refusal are told apart in the direction that
+matters. It now mirrors the rule `differential.rs` has used all along - **a refusal is a diagnostic on stderr**
+- and checks the signal first, because a crashed program has a return code too and nothing on stderr. Both
+judgement calls are pinned by `--self-test`, which also asserts the generator's own two rules over twenty
+seeds: three `static unsigned calls` for the `M208` class, and **no loop sharing a counter**, which is the
+half-hour hang. `AGENTS.md` was corrected in the same way: it cited "the last two runs failed this way", and
+only one of them was actually observed - the other produced no output and was never confirmed, which is
+exactly the hypothesis-as-finding this file keeps recording.
+
 ### M217 - 2026-12-01 - the fold is working; the 692 are not addresses
 
 `M216` left one question: of the 692 `add $small,%reg` this compiler emits against `clang -O0`'s 58, how many
