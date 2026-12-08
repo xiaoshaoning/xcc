@@ -1957,6 +1957,16 @@ a compiler they did not write:
       addresses locals as `[rsp + body_base + offset]`, so the base is the register the code uses and there is no
       second rule to keep in step. A function that moves `rsp` (a VLA, an `alloca`) is skipped.
 
+      **The control was built and it answered** (`crates/xcc/tools/debug_loc_control.py`, `M235`): the smallest
+      hand-written COFF object - one CU, one subprogram, one list, no symbols, no relocations - is refused with the
+      **identical** error, `unexpected end of data at offset 0x22 while reading [0x12, 0x5014)`. Two objects whose
+      contents differ produce the same garbage range, so the reader reads neither section: `llvm-dwarfdump` does
+      not implement DWARF 4 `.debug_loc` for COFF, and `gdb` refuses the linked image too.
+
+      That leaves a decision: emit DWARF 5's `.debug_loclists` and test whether anything reads *that* in COFF (the
+      same script answers it with one more section), or keep `.debug_loc` and record the limitation. The six
+      discriminators were worth running because they converged on the answer that saves the work.
+
 **CodeView/PDB is not a separate capability** - it is the same facts in `link.exe`'s format (`.debug$S` for
 lines and symbols, `.debug$T` for types, which `link /DEBUG` turns into a PDB). It is worth doing only after
 the DIEs above exist, because half of it is a re-encoding of the other half.
