@@ -852,6 +852,32 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M238 - 2026-12-01 - the range should open after the definition, and two things the probes cannot show
+
+`M237` left one defect: a location list names a variable from the **defining** operation's own address, where a
+breakpoint has not executed that operation, so `print x` at function entry shows whatever the register held.
+
+The fix is one line - open the range at the *next* operation's address - and it was applied, tested and reverted:
+
+- it is arithmetically right, and the reasoning is the standard one: a DWARF location is true once the instruction
+  that defines it has run, and a range that starts at that instruction's address includes a breakpoint placed
+  there;
+- **but the probes cannot show it.** `int g(void) { int x = 7; return x; }` has one operation after the definition,
+  so `start + 1` is the range's end, the guard correctly drops the list, and the variable stops being visible
+  entirely. Stepping into such a function with `stepi` overshoots it in one or two instructions.
+
+Reverted rather than left in a state the evidence calls worse, and the next probe is specific: a function where a
+**call** separates the definition from the last use, and a breakpoint **on a line** after it - not `stepi` on a
+six-byte body.
+
+**A second defect fell out, and this one is worth fixing first** because it loses information a debugger should
+have: in `int g(void) { int x = 7; int y = x * 2; return y; }`, `print y` answers and `ptype x` says
+`No symbol "x" in current context`, though the source declares it. `x` has **no location**, and a local with no
+location currently gets **no DIE at all** - so a type that exists is invisible because its value has no home. The
+cause of `x` having no location is *inferred* (its constant being carried into the instruction that reads it),
+not measured; what is measured is the missing DIE and the missing `ptype`. An empty location list is what DWARF has
+for exactly this case, and it keeps the DIE.
+
 ### M237 - 2026-12-01 - register-resident locals, in the format that is actually implemented
 
 `M236`'s control settled the format question: DWARF 4 `.debug_loc` is **not implemented** for COFF by this
