@@ -7,9 +7,15 @@ silent wrong-program bugs in this project's history - two `static` locals of one
 This tool exists to make programs nobody chose.
 
 For every generated program the same question is asked four ways: `xcc --run --opt-level=0`, `=1`,
-`=2`, and the executable `clang -O0` builds. All four must print the same bytes on stdout and exit with
-the same code. A refusal by `xcc` is not a failure - the back end does not claim every program - but a
-**disagreement** is, and the seed that made it is printed so the program can be kept as a fixture.
+`=2`, and the executable `clang -O0` builds. **Every level that compiled must print the same bytes on
+stdout and exit with the same code as clang**, and a program where some level declined is reported as
+compared at fewer than three levels rather than counted as agreement.
+
+A refusal is not by itself a failure: levels 0 and 1 are the Cranelift back end, which documents gaps
+(`va_arg`, a `double` in a variadic call), so the float and varargs axes decline a program at those
+levels in *every* program. **A refusal at level 2 is a failure**, because level 2 is this project's own
+back end and claims the language - that is how "compared at level 2 only" must be read. The seed is
+printed with every disagreement so the program can be kept as a fixture.
 
     python3 crates/xcc/tools/random_programs.py --count 100
     python3 crates/xcc/tools/random_programs.py --count 100 --seed 12345 --keep
@@ -429,7 +435,7 @@ def main():
     rng = random.Random(seed)
     work = tempfile.mkdtemp(prefix="random-programs-")
     source = os.path.join(work, "program.c")
-    agreed = refused = mismatched = low_refusals = 0
+    agreed = refused = mismatched = partial = 0
     for index in range(args.count):
         program = Program(rng, axes[index % len(axes)])
         with open(source, "w", newline="\n") as handle:
@@ -444,14 +450,17 @@ def main():
         declined = [level for level, result in ours if result is None]
         theirs = run_clang(source, work)
         if theirs is None:
-            refused += 1  # clang declines it too: the program is not one either compiler claims
+            # **Not "refused by both"**, which is what the summary used to say: clang may decline a program
+            # this compiler accepted, and then there is no oracle to compare against - a different fact
+            # from the two agreeing to refuse (M219 review).
+            refused += 1
             continue
         if ours[2][1] is None:
             mismatched += 1
             print("MISMATCH seed {0} program {1}: level 2 refused a program clang accepts".format(
                 seed, index))
             continue
-        low_refusals += 1 if declined and 0 in declined else 0
+        partial += 1 if declined else 0
         if all(result == theirs for _, result in compiled):
             agreed += 1
             continue
@@ -465,9 +474,9 @@ def main():
         print("  xcc 0/1/2 {0}".format(ours))
         print("  clang -O0 {0}".format(theirs))
     if not args.quiet:
-        print("{0} agreed, {1} refused by both, {2} mismatched of {3} generated "
-              "(axes: {4}; {5} compared at level 2 only)".format(
-                  agreed, refused, mismatched, args.count, ", ".join(axes), low_refusals))
+        print("{0} agreed, {1} with no clang oracle, {2} mismatched of {3} generated "
+              "(axes: {4}; {5} compared at fewer than three levels)".format(
+                  agreed, refused, mismatched, args.count, ", ".join(axes), partial))
     sys.exit(1 if mismatched else 0)
 
 

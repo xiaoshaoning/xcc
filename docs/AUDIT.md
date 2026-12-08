@@ -829,6 +829,22 @@ silently stopped exercising its axis would otherwise agree with itself forever.
 **600 programs over two seeds, 600 agreed.** No compiler bug found, which is the result: the surfaces the
 generator could not reach are now reached, and what it took to reach them was two defects in the tool.
 
+**The review found the tool's own report saying three things that were not true.**
+
+- The **module docstring** - the interface comment of the whole tool - still said "all four must print the same
+  bytes" and "a refusal by xcc is not a failure", which is the rule the code had *stopped* following. It now
+  states what the code does: every level that compiled must agree, a refusal at level 2 is a failure, and a
+  refusal at 0 or 1 is reported as reduced coverage rather than as agreement.
+- The summary line counted **only** programs where level 0 declined, and labelled the count "compared at level
+  2 only". A program compared at levels 1 and 2 was invisible in it. It counts any program compared at fewer
+  than three levels now, and the number matches the axes: twelve programs over four axes reports three.
+- "**refused by both**" was false whenever only `clang` declined a program this compiler accepted - a
+  different fact, and the one that matters, because in that case there was no oracle at all. It reads "with no
+  clang oracle".
+
+A fourth, smaller: a program reported as a level-2 mismatch also incremented the coverage counter, so one
+program could appear as two outcomes. Every program is counted once, by the counter of what happened to it.
+
 ### M218 - 2026-12-01 - three hundred programs nobody chose
 
 The corpus is 447 programs written by hand, so it can only contain bugs somebody thought of. `M208` - two
