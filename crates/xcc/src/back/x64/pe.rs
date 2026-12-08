@@ -61,9 +61,9 @@ const SECTION_HEADER: u32 = 40;
 /// what a symbol and a header count on.
 const SECTIONS: u32 = 9;
 
-/// `IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_DISCARDABLE`: debug information, which
-/// a loader may throw away and a debugger reads from the file.
-const DEBUG_FLAGS: u32 = 0x4200_0040;
+/// The flag word a debug section carries is **the object writer's constant**, not a second copy: it is the
+/// same bit in an image and in an object, and `M222` learned that the hard way with the name fields.
+use super::coff::DEBUG_FLAGS;
 
 /// `IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ`.
 const CODE_FLAGS: u32 = 0x6000_0020;
@@ -772,23 +772,16 @@ fn string_table(
     let mut strings: Vec<u8> = vec![0, 0, 0, 0];
     let mut in_sections = Vec::with_capacity(sections.len());
     for section in sections {
-        if section.name.len() > 8 {
-            in_sections.push(Some(strings.len() as u32));
-            strings.extend_from_slice(section.name.as_bytes());
-            strings.push(0);
-        } else {
-            in_sections.push(None);
-        }
+        in_sections.push(
+            (section.name.len() > 8)
+                .then(|| super::coff::append_string(&mut strings, section.name)),
+        );
     }
     let mut in_symbols = Vec::with_capacity(symbols.len());
     for symbol in symbols {
-        if symbol.name.len() > 8 {
-            in_symbols.push(Some(strings.len() as u32));
-            strings.extend_from_slice(symbol.name.as_bytes());
-            strings.push(0);
-        } else {
-            in_symbols.push(None);
-        }
+        in_symbols.push(
+            (symbol.name.len() > 8).then(|| super::coff::append_string(&mut strings, &symbol.name)),
+        );
     }
     let size = strings.len() as u32;
     strings[..4].copy_from_slice(&size.to_le_bytes());
@@ -805,12 +798,7 @@ fn string_table(
 fn symbol_table(symbols: &[Symbol], in_strings: &[Option<u32>], strings: &[u8]) -> Vec<u8> {
     let mut records = Vec::with_capacity(symbols.len() * 18);
     for (symbol, long) in symbols.iter().zip(in_strings) {
-        let mut name = [0u8; 8];
-        match long {
-            Some(offset) => name[4..].copy_from_slice(&offset.to_le_bytes()),
-            None => name[..symbol.name.len()].copy_from_slice(symbol.name.as_bytes()),
-        }
-        records.extend_from_slice(&name);
+        records.extend_from_slice(&super::coff::symbol_name_field(&symbol.name, *long));
         records.extend_from_slice(&symbol.value.to_le_bytes());
         records.extend_from_slice(&symbol.section.to_le_bytes());
         let kind: u16 = if symbol.function { 0x20 } else { 0 };
@@ -1126,17 +1114,7 @@ impl<'a> Writer<'a> {
         // in both made `.pdata` 512 bytes of table where there were 24 - a file the loader accepted
         // and refused to run.
         for (section, long) in list.iter().zip(in_strings) {
-            let mut field = [0u8; 8];
-            match long {
-                // `/N`: the name is at offset N in the file's string table, which is how a PE names a
-                // section longer than eight bytes - and the only way `.debug_abbrev` fits.
-                Some(offset) => {
-                    let spelled = format!("/{offset}");
-                    field[..spelled.len()].copy_from_slice(spelled.as_bytes());
-                }
-                None => field[..section.name.len()].copy_from_slice(section.name.as_bytes()),
-            }
-            bytes.extend_from_slice(&field);
+            bytes.extend_from_slice(&super::coff::section_name_field(section.name, *long));
             bytes.extend_from_slice(&(section.content.len() as u32).to_le_bytes());
             bytes.extend_from_slice(&section.place.address.to_le_bytes());
             bytes.extend_from_slice(

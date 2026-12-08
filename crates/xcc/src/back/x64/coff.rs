@@ -29,7 +29,42 @@ const DATA_FLAGS: u32 = 0xC050_0040;
 const UNWIND_FLAGS: u32 = 0x4020_0040;
 /// A debug section: read-only initialized data that a linker may discard
 /// (`IMAGE_SCN_MEM_DISCARDABLE`), which is what `clang`'s own `.debug_*` sections carry.
-const DEBUG_FLAGS: u32 = 0x4200_0040;
+pub(crate) const DEBUG_FLAGS: u32 = 0x4200_0040;
+
+/// **How COFF spells a name in its eight-byte field**, and the two spellings differ by what the name
+/// belongs to. A *section* longer than eight bytes is `/N`: the ASCII offset of the name in the file's string
+/// table. A *symbol* is four zero bytes and the offset as a `u32` in the last four - no slash, no text. This
+/// rule was spelled in four places once `M222` needed it in the image writer as well, and the fourth copy is
+/// where a rule like that goes wrong.
+pub(crate) fn section_name_field(name: &str, long: Option<u32>) -> [u8; 8] {
+    let mut field = [0u8; 8];
+    match long {
+        Some(offset) => {
+            let spelled = format!("/{offset}");
+            field[..spelled.len()].copy_from_slice(spelled.as_bytes());
+        }
+        None => field[..name.len()].copy_from_slice(name.as_bytes()),
+    }
+    field
+}
+
+/// The symbol-table spelling: see [`section_name_field`].
+pub(crate) fn symbol_name_field(name: &str, long: Option<u32>) -> [u8; 8] {
+    let mut field = [0u8; 8];
+    match long {
+        Some(offset) => field[4..].copy_from_slice(&offset.to_le_bytes()),
+        None => field[..name.len()].copy_from_slice(name.as_bytes()),
+    }
+    field
+}
+
+/// Append a name to a string table, giving the offset it landed at.
+pub(crate) fn append_string(strings: &mut Vec<u8>, name: &str) -> u32 {
+    let offset = strings.len() as u32;
+    strings.extend_from_slice(name.as_bytes());
+    strings.push(0);
+    offset
+}
 /// `IMAGE_SCN_LNK_INFO`'s absence is the default for code; this is the "4-byte relative" reloc.
 const REL32: u16 = 0x0004;
 /// `IMAGE_REL_AMD64_ADDR32NB`: a thirty-two-bit address relative to the image's start, which is what
@@ -570,10 +605,8 @@ fn write_object(image: &Image, files: &[crate::source::SourceFile]) -> Vec<u8> {
     let mut long_section_names: Vec<Option<u32>> = Vec::with_capacity(sections.len());
     for section in &sections {
         if section.name.len() > 8 {
-            let offset = strings.len() as u32;
+            let offset = append_string(&mut strings, section.name);
             long_section_names.push(Some(offset));
-            strings.extend_from_slice(section.name.as_bytes());
-            strings.push(0);
         } else {
             long_section_names.push(None);
         }
@@ -583,15 +616,7 @@ fn write_object(image: &Image, files: &[crate::source::SourceFile]) -> Vec<u8> {
     for ((section, (bytes_at, relocations_at, _padded)), long) in
         sections.iter().zip(&placed).zip(&long_section_names)
     {
-        let mut name = [0u8; 8];
-        match long {
-            Some(offset) => {
-                let spelled = format!("/{offset}");
-                name[..spelled.len()].copy_from_slice(spelled.as_bytes());
-            }
-            None => name[..section.name.len()].copy_from_slice(section.name.as_bytes()),
-        }
-        bytes.extend_from_slice(&name);
+        bytes.extend_from_slice(&section_name_field(section.name, *long));
         push_u32(&mut bytes, 0); // physical address / virtual size
         push_u32(&mut bytes, 0); // virtual address
                                  // **The real length, not the padded one.** The four-byte padding that keeps the next section's
@@ -622,16 +647,11 @@ fn write_object(image: &Image, files: &[crate::source::SourceFile]) -> Vec<u8> {
     // The symbol table, then the string table: names of eight bytes or fewer are stored in place,
     // longer ones as an offset into the table the sections already opened.
     for (name, value, section, class) in &symbols {
-        let mut field = [0u8; 8];
         if name.len() <= 8 {
-            field[..name.len()].copy_from_slice(name.as_bytes());
-            bytes.extend_from_slice(&field);
+            bytes.extend_from_slice(&symbol_name_field(name, None));
         } else {
-            let offset = strings.len() as u32;
-            push_u32(&mut bytes, 0);
-            push_u32(&mut bytes, offset);
-            strings.extend_from_slice(name.as_bytes());
-            strings.push(0);
+            let offset = append_string(&mut strings, name);
+            bytes.extend_from_slice(&symbol_name_field(name, Some(offset)));
         }
         push_u32(&mut bytes, *value);
         push_u16(&mut bytes, *section);

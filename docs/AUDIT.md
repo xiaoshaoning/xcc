@@ -786,6 +786,28 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M222 review - 2026-12-01 - one format rule, four copies
+
+`M222` needed `.debug_abbrev` in the **image**, and the image writer did not know how a section spells a name
+longer than eight bytes. Adding it made the fourth copy of that rule - two in `coff.rs` (a section and a symbol)
+and two in `pe.rs` (a section and a symbol) - which is the information-leakage red flag exactly: one design
+decision about one format, reflected in four places that must agree and cannot be made to.
+
+There are **two** spellings, not one, and that is why a single function would have been wrong: a *section* is
+`/N`, the ASCII offset of the name in the string table; a *symbol* is four zero bytes and the offset as a `u32`
+in the last four. So `coff::section_name_field`, `coff::symbol_name_field` and `coff::append_string` now live
+next to `DEBUG_FLAGS`, which was also defined twice - the same bit word in an object and in an image - and is
+now one `pub(crate)` constant that `pe.rs` imports. Four call sites became three lines.
+
+Everything still verifies: `llvm-dwarfdump --verify` says `No errors` on both a linked program and a bare
+object, the program still prints what it printed, and 234 unit / 65 exe / 19 real / 7 x64 / 41 CLI tests and
+both oracles (clang and gcc) are green.
+
+**And the plan's claim was checked rather than trusted**: `M11.4` says `Inst::Slot`'s two match sites already
+use `..`, so adding a name field touches the builder and not the matches. `lower.rs:1053` and
+`back/mod.rs:909` both end their pattern with `..` - true as written, and worth checking because a plan is a
+claim like any other.
+
 ### M222 - 2026-12-01 - the linked program carries its lines too, and `11.1` closes
 
 `M221` put DWARF in the **object**. A user links a program, so the half that matters is the image - and the
