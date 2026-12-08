@@ -1832,6 +1832,16 @@ a compiler they did not write:
       by `gdb -batch -ex "info locals"` on a program with a known value, which is the only test worth writing.
       A local that `mem2reg` promoted lives in a register; printing those is a location *list* per live range,
       which is a different milestone and should be named as one rather than half-done.
+- [ ] **A reader quirk, found by bisection and not yet explained.** `M11.4a` was attempted and stopped: a
+      compile unit with **one** abbreviation declaration reads fine (`llvm-dwarfdump --debug-abbrev` prints it,
+      `--verify` says `No errors`), and a unit with one declaration **that has children** reads fine too - but
+      the moment a **second** declaration is added, however trivial, `llvm-dwarfdump` reports the whole table as
+      `< EMPTY >` and the unit as "abbreviation set offset 0x0 (invalid)". Ruled out by experiment: the
+      children flag, `DW_FORM_flag_present` (replaced with `data1`, still empty), padding the table to four
+      **and** to eight bytes, and the table's shape - whose bytes match `clang`'s for the same declaration.
+      The next step is a second reader (`gdb`, or `lldb`) on the same object: if gdb reads the two-declaration
+      table, the fault is llvm's COFF path and the workaround is on our side of a tool boundary; if gdb also
+      fails, the fault is ours and the bytes are the place to look. The WIP is in `git stash` with this note.
 - [ ] **Subprogram DIEs**, which the variables hang from: `DW_TAG_subprogram` per function with `low_pc`,
       `high_pc` and `DW_AT_frame_base = DW_OP_call_frame_cfa`, plus `DW_AT_external` from the symbol class.
 
