@@ -674,6 +674,25 @@ pub struct Func {
     pub blocks: Vec<BlockData>,
     /// Every value, in the order the builder minted them: `v0` is the first.
     values: Vec<ValueDef>,
+    /// **The locals a debugger can describe, after the passes**: the ones that were promoted and were one value
+    /// for one stretch. `mem2reg` fills this, because that is where the slot's name and the value that replaced
+    /// it are both in hand - and a pass that exists to delete slots is the only place that can keep the map back
+    /// to the names (`M11.4c`).
+    pub variables: Vec<VariableDebug>,
+}
+
+/// One promoted local: what to call it, how to print it, and which `cir` value it became.
+///
+/// A `Value` and not a location: where it ends up is the allocator's answer, and how far it is live is the
+/// range the allocator already computes. This is the C-level fact and nothing else.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariableDebug {
+    /// The name the program gave it.
+    pub name: crate::intern::Symbol,
+    /// Its type, for the debugger's type table.
+    pub ty: TypeId,
+    /// The value its single store wrote.
+    pub value: Value,
 }
 
 impl Func {
@@ -687,6 +706,7 @@ impl Func {
             entry: Block(0),
             blocks: Vec::new(),
             values: Vec::new(),
+            variables: Vec::new(),
         };
         func.blocks.push(BlockData {
             params: Vec::new(),

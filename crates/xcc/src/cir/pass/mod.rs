@@ -303,6 +303,55 @@ mod tests {
         (before, count(&module))
     }
 
+    #[test]
+    fn a_single_store_local_is_recorded_as_the_value_it_became() {
+        // **The provenance `11.4c` needs, gated where it can be seen.** A local with one store becomes one value,
+        // and the debug information is that value's own location list; a local stored twice becomes several values
+        // and is deliberately not recorded. Both directions, because a rule that keeps everything and a rule that
+        // keeps nothing would each pass a test with one case in it.
+        let (module, names) = promoted_module("int f(void) { int x = 7; return x; }");
+        let function = &module.funcs[0];
+        assert_eq!(
+            function.variables.len(),
+            1,
+            "one single-store local is one variable"
+        );
+        assert_eq!(
+            names.resolve(function.variables[0].name),
+            "x",
+            "and it keeps the program's name"
+        );
+
+        let (module, names) = promoted_module("int f(int n) { int x = 1; x = n; return x; }");
+        assert!(
+            module.funcs[0].variables.is_empty(),
+            "a local stored twice is several values, so it is not recorded: {:?}",
+            module.funcs[0]
+                .variables
+                .iter()
+                .map(|variable| names.resolve(variable.name))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// Compile with the passes run, giving back the module and the names it was compiled with.
+    fn promoted_module(source: &str) -> (crate::cir::Module, crate::intern::Interner) {
+        let file = SourceFile::new("t.c", source);
+        let options = Options::default();
+        let mut preprocessed = preprocess(&file, &options, &());
+        let mut parsed = crate::parse::parse(&mut preprocessed, &options.budgets);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let names = preprocessed.names().clone();
+        optimise(&mut parsed.module, &names).unwrap_or_else(|(function, broken)| {
+            panic!(
+                "the passes broke `{}`: {}",
+                names.resolve(function),
+                broken.message
+            )
+        });
+        (parsed.module, names)
+    }
+
     /// Compile one function, run the passes, and give back the `cir` written down.
     fn promoted(source: &str) -> (String, Changes) {
         let file = SourceFile::new("t.c", source);

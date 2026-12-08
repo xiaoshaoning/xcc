@@ -88,6 +88,21 @@ pub fn run(func: &mut Func, types: &crate::types::Types) -> usize {
     // first timing measurement found: 10.7 s of `sqlite3.c`'s 19 s, in a pass that is otherwise
     // linear. The index costs one pass and holds the same two facts per slot.
     let uses = slot_uses(func, &chains);
+    // The name of each named slot, found once. The provenance below needs it and so does the count; two scans
+    // would be two chances to disagree about which slots are named.
+    let slot_names: std::collections::HashMap<Value, crate::intern::Symbol> = func
+        .blocks
+        .iter()
+        .flat_map(|block| block.insts.iter())
+        .filter_map(|inst| match inst {
+            Inst::Slot {
+                result,
+                name: Some(name),
+                ..
+            } => Some((*result, *name)),
+            _ => None,
+        })
+        .collect();
     // **The count that decides whether 11.4c is worth building.** A debug location list for a promoted local is
     // exact only when the variable is one value for one stretch, which is the slot with exactly one store;
     // a slot stored twice is several values joined by block parameters and needs a list per value. `XCC_LOCALS`
@@ -99,31 +114,35 @@ pub fn run(func: &mut Func, types: &crate::types::Types) -> usize {
     // feed a number no release build can print - `M199`'s defect, in a new place (`M232` review).
     #[cfg(debug_assertions)]
     {
-        let named: std::collections::HashSet<Value> = func
-            .blocks
-            .iter()
-            .flat_map(|block| block.insts.iter())
-            .filter_map(|inst| match inst {
-                Inst::Slot {
-                    result,
-                    name: Some(_),
-                    ..
-                } => Some(*result),
-                _ => None,
-            })
-            .collect();
-        for slot in &named {
+        for slot in slot_names.keys() {
             // One store per block, so the map's length is the number of stores.
-            let stores = uses.get(slot).map_or(0, |uses| uses.stores.len());
-            note_slot_stores(stores);
+            note_slot_stores(uses.get(slot).map_or(0, |uses| uses.stores_at));
         }
     }
     let empty = SlotUse::default();
     let mut plans: Vec<Plan> = Vec::new();
+    // Collected here and moved onto the function after the loop: the plans borrow `func`, so the function cannot
+    // be written while they are alive.
+    let mut variables: Vec<crate::cir::VariableDebug> = Vec::new();
     for slot in candidates {
         let uses = uses.get(&slot).unwrap_or(&empty);
         if let Some(plan) = plan_slot(&shape, slot, uses) {
             if !plan.replace.is_empty() {
+                // **The provenance, recorded where the name and the value are both in hand.** One store means one
+                // value, so the variable *is* that value for its whole live range - which is the case `M232`
+                // measured at 58% of `sqlite3.c`'s named slots. A slot stored twice becomes several values joined
+                // by block parameters, and describing it needs a list per value: absent rather than approximate.
+                if uses.stores_at == 1 {
+                    if let (Some(name), Some((_, value))) =
+                        (slot_names.get(&slot), uses.stores.iter().next())
+                    {
+                        variables.push(crate::cir::VariableDebug {
+                            name: *name,
+                            ty: plan.ty,
+                            value: *value,
+                        });
+                    }
+                }
                 plans.push(plan);
             }
         }
@@ -131,7 +150,9 @@ pub fn run(func: &mut Func, types: &crate::types::Types) -> usize {
     if plans.is_empty() {
         return 0;
     }
-    apply(func, &chains, &plans)
+    let promoted = apply(func, &chains, &plans);
+    func.variables = variables;
+    promoted
 }
 
 /// How many stores a named slot had: none, exactly one, or more. Read by `XCC_LOCALS`.
@@ -407,7 +428,12 @@ pub fn count_memory(func: &Func) -> usize {
 /// address it read, because the rename wants all three.
 #[derive(Default)]
 struct SlotUse {
+    /// **One entry per block, not one per store**: a block that stores the same slot twice keeps the last value
+    /// it wrote, which is what an edge needs. The *number* of stores is `stores_at` - and it was read as
+    /// `stores.len()` once, which said "one store" for a block that stored twice (`M233`).
     stores: HashMap<Block, Value>,
+    /// How many store instructions name this slot, block by block included.
+    stores_at: usize,
     loads: Vec<(Block, Value, Value)>,
 }
 
@@ -419,7 +445,9 @@ fn slot_uses(func: &Func, chains: &HashMap<Value, Value>) -> HashMap<Value, Slot
             match inst {
                 Inst::Store { address, value, .. } => {
                     if let Some(slot) = chains.get(address).copied() {
-                        uses.entry(slot).or_default().stores.insert(here, *value);
+                        let use_of = uses.entry(slot).or_default();
+                        use_of.stores.insert(here, *value);
+                        use_of.stores_at += 1;
                     }
                 }
                 Inst::Load {
