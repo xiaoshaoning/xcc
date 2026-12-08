@@ -21,7 +21,6 @@ import tempfile
 import os
 
 MACHINE_AMD64 = 0x8664
-TEXT_ALIGN = 0x60000020
 DEBUG_FLAGS = 0x4200_0040  # initialized data, read, discardable
 
 DW_TAG_COMPILE_UNIT = 0x11
@@ -57,8 +56,13 @@ def text(value):
     return value.encode() + b"\x00"
 
 
-def debug_sections(stmt_list_absent=True):
-    """The three sections, with one function at `[0, 6)` and one local in `rax` over that range."""
+def debug_sections():
+    """The three sections, with one function at `[0, 6)` and one local in `rax` over that range.
+
+    **No line table, on purpose**: the control asks one question, and a `DW_AT_stmt_list` would add a second
+    section that answers nothing. A first version had a parameter for it whose only job was to assert that the
+    caller left it alone - a knob nobody could turn, which is a knob that should not exist.
+    """
     abbrev = (
         abbreviation(1, DW_TAG_COMPILE_UNIT, True, [(AT_NAME, FORM_STRING), (AT_LOW_PC, FORM_ADDR),
                                                     (AT_HIGH_PC, FORM_DATA8)])
@@ -87,8 +91,6 @@ def debug_sections(stmt_list_absent=True):
         + struct.pack("<Q", 0)
         + struct.pack("<Q", 0)
     )
-    let = stmt_list_absent
-    assert let, "the control has no line table, on purpose"
     return [(b".debug_abbrev", abbrev), (b".debug_info", info), (b".debug_loc", loc)]
 
 
@@ -146,10 +148,15 @@ def main():
     path = os.path.join(tempfile.gettempdir(), "debug_loc_control.obj")
     with open(path, "wb") as handle:
         handle.write(coff(debug_sections()))
-    checked = subprocess.run(["llvm-dwarfdump", "--verify", path], capture_output=True, text=True)
-    listing = subprocess.run(["llvm-dwarfdump", "--debug-loc", path], capture_output=True, text=True)
+    try:
+        checked = subprocess.run(["llvm-dwarfdump", "--verify", path], capture_output=True, text=True)
+        listing = subprocess.run(["llvm-dwarfdump", "--debug-loc", path], capture_output=True, text=True)
+    except FileNotFoundError:
+        sys.exit("llvm-dwarfdump is not on PATH, and this control has nothing to say without a reader")
     print(checked.stdout.strip())
     print(listing.stdout.strip())
+    # **A classifier, and a fragile one**: it matches the reader's own wording. If llvm-dwarfdump renames the
+    # sentence this tool reports REFUSED for a file it accepts, which is the safe direction to be wrong in.
     accepted = "No errors" in checked.stdout
     print(("ACCEPTED" if accepted else "REFUSED") + ": " + path)
     if not keep and accepted:

@@ -852,6 +852,40 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M235 - 2026-12-01 - a control object, and the answer it gave: nothing here reads `.debug_loc` in COFF
+
+`11.4c`'s register-resident locals reached the point where every element of the emission was verified correct -
+section, name, size, DIE, offset, form, register numbering - while `llvm-dwarfdump` still reported an address range
+that exists in no section of the file. Six discriminators had been eliminated by then, and the seventh reading of
+our bytes would have found nothing.
+
+So it built a **control** instead: `crates/xcc/tools/debug_loc_control.py` writes the smallest COFF object this
+project can write by hand - one compile unit, one subprogram, one local, one location list, no symbols, no
+relocations, no line table. Its exit status is the answer.
+
+```text
+control:  unexpected end of data at offset 0x22 while reading [0x12, 0x5014)
+ours:     unexpected end of data at offset 0x22 while reading [0x12, 0x5014)
+```
+
+**Two objects whose `.debug_loc` contents differ produce the same garbage range**, so the reader is reading
+neither section: `llvm-dwarfdump` does not implement DWARF 4 `.debug_loc` in COFF. `gdb` refuses the linked image
+too - it stops at the right source line and says `No symbol "x" in current context`.
+
+**So the milestone ends at a decision, not a defect**: emit DWARF 5's `.debug_loclists` and find out whether
+anything reads *that* in COFF (the same script answers it with one more section), or keep `.debug_loc` and record
+that register-resident locals cannot be inspected here with these tools.
+
+The six eliminations were worth their time, because what they converged on is the answer that saves the work: the
+format is right and nothing reads it. A defect hunt would have gone on for another session.
+
+**The review found three defects in the control itself**, all of the kind a tool gets when it is written in a
+hurry and then trusted: a parameter whose only job was to `assert` that the caller left it alone (a knob nobody
+could turn), a constant for a section flag the control never uses, and no message when `llvm-dwarfdump` is not
+installed - a traceback instead of "install it". Its classifier is a string match on the reader's own wording, and
+now says so: a reader that renames the sentence makes this tool report REFUSED for a file it accepts, which is the
+safe direction to be wrong in.
+
 ### M228 - 2026-12-01 - `-g`: the debug information measured 23% of an object, and was never a decision
 
 The sections were written unconditionally from the milestone that first produced one. The measurement says nobody
