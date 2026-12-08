@@ -245,6 +245,10 @@ pub fn report_locals() {
     if std::env::var("XCC_LOCALS").is_err() {
         return;
     }
+    if !crate::allocations::instruments_counted() {
+        eprintln!("LOCALS not counted in a release build");
+        return;
+    }
     eprintln!("LOCALS named {}", SLOTS[SLOT_NAMED].load(Relaxed));
     eprintln!("LOCALS temporary {}", SLOTS[SLOT_TEMPORARY].load(Relaxed));
 }
@@ -253,6 +257,10 @@ pub fn report_locals() {
 pub fn report_addresses() {
     use std::sync::atomic::Ordering::Relaxed;
     if std::env::var("XCC_ADDRESS").is_err() {
+        return;
+    }
+    if !crate::allocations::instruments_counted() {
+        eprintln!("ADDRESS not counted in a release build");
         return;
     }
     for (reason, name) in ADDRESS_OUTCOMES {

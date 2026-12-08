@@ -32,6 +32,16 @@ pub fn record() {
     ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Whether the diagnosis counters are compiled into this build.
+///
+/// **Every instrument here is a debug-build instrument** - `XCC_COPIES`, `XCC_ADDRESS`, `XCC_LOCALS`,
+/// `XCC_STORES` - and each is compiled out of release. A report that printed zeros there would read as
+/// "measured, and the answer is zero", which is the shape this project keeps finding: a skip that cannot be told
+/// from a result (`M232` review).
+pub fn instruments_counted() -> bool {
+    cfg!(debug_assertions)
+}
+
 /// How many allocations have happened in this process.
 pub fn now() -> u64 {
     ALLOCATIONS.load(Ordering::Relaxed)

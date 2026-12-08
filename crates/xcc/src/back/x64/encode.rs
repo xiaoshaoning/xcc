@@ -114,6 +114,10 @@ pub fn report_copies() {
     if std::env::var("XCC_COPIES").is_err() {
         return;
     }
+    if !crate::allocations::instruments_counted() {
+        eprintln!("COPIES not counted in a release build");
+        return;
+    }
     let names = ["lowering", "fixed", "uncoalesced", "home", "frame"];
     let mut total = 0;
     for (index, name) in names.iter().enumerate() {

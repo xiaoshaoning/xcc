@@ -93,6 +93,11 @@ pub fn run(func: &mut Func, types: &crate::types::Types) -> usize {
     // a slot stored twice is several values joined by block parameters and needs a list per value. `XCC_LOCALS`
     // prints the three columns, because the plan should be built on this number and not on the assumption that
     // single-store locals are common (`M232`).
+    //
+    // **The whole block is gated, not just the increment.** The first version gated `note_slot_stores` alone and
+    // left the `HashSet` and the scan of every instruction running in every release build, once per function, to
+    // feed a number no release build can print - `M199`'s defect, in a new place (`M232` review).
+    #[cfg(debug_assertions)]
     {
         let named: std::collections::HashSet<Value> = func
             .blocks
@@ -136,21 +141,25 @@ static SLOT_STORES: [std::sync::atomic::AtomicU64; 3] = [
     std::sync::atomic::AtomicU64::new(0),
 ];
 
+#[cfg(debug_assertions)]
 fn note_slot_stores(stores: usize) {
-    #[cfg(debug_assertions)]
     std::sync::atomic::AtomicU64::fetch_add(
         &SLOT_STORES[stores.min(2)],
         1,
         std::sync::atomic::Ordering::Relaxed,
     );
-    #[cfg(not(debug_assertions))]
-    let _ = stores;
 }
 
 /// Print the named slots by how many stores they had, if the environment asked for it.
 pub fn report_slot_stores() {
     use std::sync::atomic::Ordering::Relaxed;
     if std::env::var("XCC_LOCALS").is_err() {
+        return;
+    }
+    // **A release build counted nothing**, and printing three zeros there reads as "measured, and the answer is
+    // zero" - which is the shape this project keeps finding: a skip that cannot be told from a result.
+    if !cfg!(debug_assertions) {
+        eprintln!("STORES not counted in a release build");
         return;
     }
     eprintln!("STORES none {}", SLOT_STORES[0].load(Relaxed));
