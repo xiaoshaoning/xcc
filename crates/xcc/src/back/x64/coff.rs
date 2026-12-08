@@ -318,6 +318,7 @@ pub(crate) fn assemble(
     }
     encode::report_copies();
     super::lower::report_addresses();
+    crate::cir::pass::mem2reg::report_slot_stores();
     super::lower::report_locals();
     Assembled {
         image: Image {

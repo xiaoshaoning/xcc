@@ -88,6 +88,31 @@ pub fn run(func: &mut Func, types: &crate::types::Types) -> usize {
     // first timing measurement found: 10.7 s of `sqlite3.c`'s 19 s, in a pass that is otherwise
     // linear. The index costs one pass and holds the same two facts per slot.
     let uses = slot_uses(func, &chains);
+    // **The count that decides whether 11.4c is worth building.** A debug location list for a promoted local is
+    // exact only when the variable is one value for one stretch, which is the slot with exactly one store;
+    // a slot stored twice is several values joined by block parameters and needs a list per value. `XCC_LOCALS`
+    // prints the three columns, because the plan should be built on this number and not on the assumption that
+    // single-store locals are common (`M232`).
+    {
+        let named: std::collections::HashSet<Value> = func
+            .blocks
+            .iter()
+            .flat_map(|block| block.insts.iter())
+            .filter_map(|inst| match inst {
+                Inst::Slot {
+                    result,
+                    name: Some(_),
+                    ..
+                } => Some(*result),
+                _ => None,
+            })
+            .collect();
+        for slot in &named {
+            // One store per block, so the map's length is the number of stores.
+            let stores = uses.get(slot).map_or(0, |uses| uses.stores.len());
+            note_slot_stores(stores);
+        }
+    }
     let empty = SlotUse::default();
     let mut plans: Vec<Plan> = Vec::new();
     for slot in candidates {
@@ -102,6 +127,35 @@ pub fn run(func: &mut Func, types: &crate::types::Types) -> usize {
         return 0;
     }
     apply(func, &chains, &plans)
+}
+
+/// How many stores a named slot had: none, exactly one, or more. Read by `XCC_LOCALS`.
+static SLOT_STORES: [std::sync::atomic::AtomicU64; 3] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+fn note_slot_stores(stores: usize) {
+    #[cfg(debug_assertions)]
+    std::sync::atomic::AtomicU64::fetch_add(
+        &SLOT_STORES[stores.min(2)],
+        1,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    #[cfg(not(debug_assertions))]
+    let _ = stores;
+}
+
+/// Print the named slots by how many stores they had, if the environment asked for it.
+pub fn report_slot_stores() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if std::env::var("XCC_LOCALS").is_err() {
+        return;
+    }
+    eprintln!("STORES none {}", SLOT_STORES[0].load(Relaxed));
+    eprintln!("STORES one {}", SLOT_STORES[1].load(Relaxed));
+    eprintln!("STORES many {}", SLOT_STORES[2].load(Relaxed));
 }
 
 /// One slot's promotion: the parameters it needs, what each load becomes, and what each edge feeds.
