@@ -294,6 +294,7 @@ pub(crate) fn assemble(
     }
     encode::report_copies();
     super::lower::report_addresses();
+    super::lower::report_locals();
     Assembled {
         image: Image {
             text,

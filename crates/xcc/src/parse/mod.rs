@@ -1243,8 +1243,12 @@ impl Parser<'_> {
                     let pointer = self.pointer_to(ty);
                     let span = self.span();
                     let alignas = specs.alignas;
+                    // **The name travels with the slot**, because that is the one place both are known: the
+                    // declaration has the identifier and the storage, and a debugger needs them together
+                    // (`M11.4b`). A `Symbol`, copied rather than cloned - it is one.
+                    let named = Some(name);
                     if let Some(slot) =
-                        self.emit(|builder| builder.aligned_slot(ty, pointer, alignas, span))
+                        self.emit(|builder| builder.aligned_slot(ty, pointer, alignas, span, named))
                     {
                         if let Some(entry) = self.symbols.here_mut(name) {
                             entry.storage = Some(slot);

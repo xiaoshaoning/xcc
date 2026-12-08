@@ -365,6 +365,11 @@ pub enum Inst {
     Slot {
         /// The pointer produced.
         result: Value,
+        /// The name the program gave this object, if it gave one. A slot for a temporary - a compound
+        /// literal, a converted aggregate - has none, and a debugger should not be told about it. A `Symbol`
+        /// rather than a `String`: the front end does not own an interner, so the name is resolved where the
+        /// one that can resolve it lives - the back end, which receives it (`ADR-004`).
+        name: Option<crate::intern::Symbol>,
         /// The type of what the slot holds.
         ty: TypeId,
         /// The alignment C11's `_Alignas` asked for, when it asked for one: zero means the type's
@@ -1058,7 +1063,7 @@ impl<'a> Builder<'a> {
     /// Stack space for a C variable of type `ty`; the value is a `pointer` to it. The caller
     /// has the type arena, so it says what a pointer to `ty` is.
     pub fn slot(&mut self, ty: TypeId, pointer: TypeId, span: Span) -> Value {
-        self.aligned_slot(ty, pointer, 0, span)
+        self.aligned_slot(ty, pointer, 0, span, None)
     }
 
     /// The same, with the alignment `_Alignas` asked for; zero means the type's own.
@@ -1074,7 +1079,14 @@ impl<'a> Builder<'a> {
     /// the entry block `tinfl_decompress` names nearly three thousand values, and the old liveness -
     /// `contains` on a `Vec` twice per value per iteration - did not finish in half an hour against
     /// 82 milliseconds now.
-    pub fn aligned_slot(&mut self, ty: TypeId, pointer: TypeId, alignas: u64, span: Span) -> Value {
+    pub fn aligned_slot(
+        &mut self,
+        ty: TypeId,
+        pointer: TypeId,
+        alignas: u64,
+        span: Span,
+        name: Option<crate::intern::Symbol>,
+    ) -> Value {
         let entry = self.func.entry;
         let result = self.func.mint(pointer, entry);
         // At the front: the entry block is already terminated by the time a nested declaration is
@@ -1083,6 +1095,7 @@ impl<'a> Builder<'a> {
             0,
             Inst::Slot {
                 result,
+                name,
                 ty,
                 alignas,
                 span,

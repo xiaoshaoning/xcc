@@ -786,6 +786,43 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M225 - 2026-12-01 - how many locals a debugger could show, measured before building the machinery
+
+`11.4b` is "print a local", and the obvious first slice is a frame-relative location for every local that stayed
+in memory. The measurement that decides whether that slice is worth building (`XCC_LOCALS=1 xcc -c probe.c`):
+
+| program | named slots reaching the back end |
+|---|---|
+| corpus `cc18_unsigned.c`, `microbench.c`, a globals program | **0** |
+| a function whose local's address escapes (`int x; int *p = &x; *p = 2;`) | **2** |
+| `sqlite3.c`, from `M187`'s counts | 32% of 14 794 slots not promoted |
+
+**A frame-relative location would describe almost nothing in ordinary code.** The local a programmer wrote is
+the one `mem2reg` promotes, and a promoted local lives in a **register** - its location is `DW_OP_reg(n)`
+between two program counters and something else after the next definition. That is a location *list* per live
+range, and it is 11.4b's real work. Building the `fbreg` slice first would have produced a feature a debugger
+reports as "optimized out" on nearly every variable, which is worse than not having it - the same judgement as
+`M186`'s inliner and `M214`'s extension experiment, made before the code instead of after.
+
+**What was built** is the channel that work needs, deliberately small:
+
+- `cir::Inst::Slot` gains `name: Option<Symbol>` - the name the *program* gave the object, absent for a
+  temporary. A `Symbol` and not a `String` because the front end does not own an interner (`ADR-004`); the back
+  end resolves it with the one that can.
+- the declaration path in `parse/mod.rs` passes it, being the one place the identifier and the storage are both
+  known; `slot()` and `aligned_slot()` take `None` for every temporary, because a debugger must not be told
+  about a compound literal.
+- `XCC_LOCALS` counts named and temporary slots in the lowering, in the shape `XCC_ADDRESS` uses: debug-gated,
+  absent from release, and **proven to fire** - a counter that reads zero on its first three programs has to be
+  shown firing once, and the escaping-address probe reports 2, so the zeros are the compiler's answer rather
+  than the instrument's silence.
+
+**Next**: a location list per value from the allocator's own assignments - it already knows the register a value
+is in and the slot it spills to - plus a `DW_TAG_subprogram` with `DW_AT_frame_base` for the frame-relative
+case, gated on `gdb` printing a *promoted* local.
+
+235 unit, 58 parse; fmt and clippy clean with and without `--features allocation-count`.
+
 ### M224 - 2026-12-01 - a debugger prints a global: 11.4a
 
 `M223` ended with the abbreviation table parsing and the child stream still wrong. It is finished, and `gdb` on a

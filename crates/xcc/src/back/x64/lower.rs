@@ -184,6 +184,15 @@ struct FunctionLowering<'a> {
     immediates: HashMap<Value, u64>,
 }
 
+/// How many slots reach the back end, and how many of them the program named. Read by `XCC_LOCALS`.
+static SLOTS: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+const SLOT_NAMED: usize = 0;
+const SLOT_TEMPORARY: usize = 1;
+
 /// The accumulator behind `XCC_ADDRESS`: one counter per reason `address` had for not folding, plus the
 /// fold itself. Debug builds only - the numbers are for a reader, not for a user (`M217`).
 static ADDRESS: [std::sync::atomic::AtomicU64; 4] = [
@@ -208,6 +217,18 @@ const ADDRESS_NOTHING_TO_FOLD: usize = ADDRESS_OUTCOMES[1].0;
 const ADDRESS_OFFSET_NOT_CONSTANT: usize = ADDRESS_OUTCOMES[2].0;
 const ADDRESS_OFFSET_TOO_WIDE: usize = ADDRESS_OUTCOMES[3].0;
 
+/// Count one slot, if this is a debug build.
+fn note_slot(reason: usize) {
+    #[cfg(debug_assertions)]
+    std::sync::atomic::AtomicU64::fetch_add(
+        &SLOTS[reason],
+        1,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    #[cfg(not(debug_assertions))]
+    let _ = reason;
+}
+
 /// Count one outcome, if this is a debug build.
 fn note(reason: usize) {
     #[cfg(debug_assertions)]
@@ -218,6 +239,16 @@ fn note(reason: usize) {
     );
     #[cfg(not(debug_assertions))]
     let _ = reason;
+}
+
+/// Print the slot counts, if the environment asked for it.
+pub fn report_locals() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if std::env::var("XCC_LOCALS").is_err() {
+        return;
+    }
+    eprintln!("LOCALS named {}", SLOTS[SLOT_NAMED].load(Relaxed));
+    eprintln!("LOCALS temporary {}", SLOTS[SLOT_TEMPORARY].load(Relaxed));
 }
 
 /// Print the accumulator, if the environment asked for it.
@@ -1052,10 +1083,19 @@ impl FunctionLowering<'_> {
             }
             Inst::Slot {
                 result,
+                name,
                 ty,
                 alignas,
                 ..
             } => {
+                // **The count `11.4b` needs before it designs anything**: a named slot that reaches the back
+                // end is a local that stayed in memory, and it is the only kind a `DW_OP_fbreg` describes
+                // exactly. Everything `mem2reg` promoted lives in a register and needs a location *list*.
+                if name.is_some() {
+                    note_slot(SLOT_NAMED);
+                } else {
+                    note_slot(SLOT_TEMPORARY);
+                }
                 let size = self.types.size_of(*ty).ok_or_else(|| NotYet {
                     message: format!("a local of incomplete type {}", self.types.describe(*ty)),
                     span,
