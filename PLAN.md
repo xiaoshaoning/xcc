@@ -1836,9 +1836,17 @@ a compiler they did not write:
       `cir::Global` through both writers. `gdb` answers `print counter` with `7` and `ptype counter` with `int`.
       Two defects cost this milestone twice: the abbreviation terminator is a **pair** of zero bytes, and a
       scripted edit without an assertion silently left an experiment in the product.
-- [ ] **Locals**: two thirds of slots are promoted by `mem2reg` and live in registers, so their location is a
-      list per live range. 11.4b starts with the name channel (`Inst::Slot` gains `Option<Name>`; its two match
-      sites already end in `..`).
+- [x] **The name channel** (`M225`): `Inst::Slot` carries `Option<Symbol>`, the declaration path fills it, and
+      `XCC_LOCALS` counts what survives. The measurement decided the rest: ordinary locals are promoted, so a
+      frame-relative location alone would describe almost nothing.
+- [ ] **Locals, part B (staged)**: `DW_TAG_subprogram` with `DW_AT_frame_base = DW_OP_call_frame_cfa` and a
+      `DW_OP_fbreg` variable per surviving named slot - exact, and the half that needs no provenance. The DIE
+      structure and both writers' plumbing are written and compile; what is left is the interner in the
+      lowering (to resolve a `Symbol`), the `offset - frame_bytes` sweep, the addresses in the two writers, and
+      the `gdb -ex "print x"` gate. See the note in `AUDIT` for `M225`/`M11.4b`.
+- [ ] **Locals, part A**: location lists through `mem2reg` provenance - the complete answer, and the expensive
+      one. The allocator already has one home per value and knows which values have a range; the missing piece
+      is the map from a named variable to the values it became.
 - [ ] **Subprogram DIEs**, which the variables hang from: `DW_TAG_subprogram` per function with `low_pc`,
       `high_pc` and `DW_AT_frame_base = DW_OP_call_frame_cfa`, plus `DW_AT_external` from the symbol class.
 
