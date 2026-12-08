@@ -1832,16 +1832,21 @@ a compiler they did not write:
       by `gdb -batch -ex "info locals"` on a program with a known value, which is the only test worth writing.
       A local that `mem2reg` promoted lives in a register; printing those is a location *list* per live range,
       which is a different milestone and should be named as one rather than half-done.
-- [ ] **A reader quirk, found by bisection and not yet explained.** `M11.4a` was attempted and stopped: a
-      compile unit with **one** abbreviation declaration reads fine (`llvm-dwarfdump --debug-abbrev` prints it,
-      `--verify` says `No errors`), and a unit with one declaration **that has children** reads fine too - but
-      the moment a **second** declaration is added, however trivial, `llvm-dwarfdump` reports the whole table as
-      `< EMPTY >` and the unit as "abbreviation set offset 0x0 (invalid)". Ruled out by experiment: the
-      children flag, `DW_FORM_flag_present` (replaced with `data1`, still empty), padding the table to four
-      **and** to eight bytes, and the table's shape - whose bytes match `clang`'s for the same declaration.
-      The next step is a second reader (`gdb`, or `lldb`) on the same object: if gdb reads the two-declaration
-      table, the fault is llvm's COFF path and the workaround is on our side of a tool boundary; if gdb also
-      fails, the fault is ours and the bytes are the place to look. The WIP is in `git stash` with this note.
+- [ ] **The abbreviation table breaks at its second declaration.** `M11.4a` was attempted twice and stopped
+      twice, and the second bisect moved the diagnosis from "llvm is quirky" to "this is ours":
+      - one declaration reads fine (`--verify`: `No errors`), including with `children = yes`;
+      - **two declarations fail**, whatever the second one holds - a base type with a name, or `02 24 00 00`, a
+        declaration with *no attributes at all*. So no form, no flag and no length is involved: the reader stops
+        at the **transition between declarations**, which is the one byte the table writes between them and the
+        one thing a single-declaration table never exercises.
+      - `gdb` agrees with `llvm-dwarfdump`: it finds `counter` and `total` in the **symbol table** and says
+        `'counter' has unknown type`, so it never sees a `DW_TAG_variable`. Two readers failing is what turns a
+        suspected tool quirk into a defect of ours - the reason the second oracle (`M220`) was worth building.
+      Ruled out: the children flag; `DW_FORM_flag_present`; padding to four and to eight bytes; the declaration's
+      shape (byte-comparable with `clang`'s, which uses `DW_FORM_strp` where we inline the string).
+      **Next step**: dump the table a byte at a time next to `clang -gdwarf -g -c`'s - which does emit DWARF 4 in
+      COFF on this machine and reads back cleanly - and compare the bytes *between* two declarations rather than
+      the declarations themselves. The WIP is stashed with this note.
 - [ ] **Subprogram DIEs**, which the variables hang from: `DW_TAG_subprogram` per function with `low_pc`,
       `high_pc` and `DW_AT_frame_base = DW_OP_call_frame_cfa`, plus `DW_AT_external` from the symbol class.
 
