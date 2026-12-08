@@ -525,14 +525,6 @@ fn info(
                 .position(|(label, _, _)| *label == local.type_label)
                 .expect("the type was collected above");
             body.extend_from_slice(&offset_of[index].to_le_bytes());
-            if std::env::var("XCC_LOC").is_ok() {
-                eprintln!(
-                    "LOC DIE {} offset {} (section {} bytes before)",
-                    local.name,
-                    loc.len(),
-                    loc.len()
-                );
-            }
             // **DWARF 5, and the offset is absolute in the section** - a constructed control showed this
             // reader wants exactly that: `.debug_loc` in a version-4 unit is not implemented for COFF at all,
             // while a `.debug_loclists` list addressed this way is accepted (`M236`).
