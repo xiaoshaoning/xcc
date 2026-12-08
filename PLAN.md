@@ -1811,6 +1811,34 @@ a compiler they did not write:
       `M219` produced one instruction win of 9 272 bytes and eight refutations, which is what exhausted
       returns look like. Codegen work resumes when a measurement asks for it, not before.
 
+### M11.4 - variables a debugger can print, and types to print them as
+
+`M222` closed line information: a debugger can step and break by file and line, and it still cannot answer
+`print x`. What that needs, measured rather than guessed:
+
+- [ ] **A base-type table.** One `DW_TAG_base_type` per distinct C scalar the program uses, with
+      `DW_AT_encoding` from signedness and `DW_AT_byte_size` from the width, plus `DW_TAG_pointer_type` for
+      pointers. `types::Types::describe` already spells the name (`int`, `unsigned int`, `char *`) and
+      `size_of` already gives the width, so this is a table keyed by `(name, size, signed)` and nothing else.
+- [ ] **A channel from the front end to the writer.** `cir::Global` already carries `name` and `ty`; a local
+      does not. `Inst::Slot` has its type and no name, and the parser has the name in hand at the declaration
+      and drops it. So `Inst::Slot` gains an `Option<Name>` (six builder call sites, and every pattern match
+      already uses `..`), and the object/link layers take a small `Vec<VariableDebug { name, ty, location }>`
+      built where the C facts are - which is the same shape as `M217`'s rule: the reason goes where the
+      decision is made.
+- [ ] **Locations.** A global that survives is `DW_OP_addr(link address)`. A local that `mem2reg` did **not**
+      promote is still a frame slot, and the lowering already computes its offset; the frame base is
+      `DW_OP_call_frame_cfa` and the location is `DW_OP_fbreg(offset - frame_bytes)` - verifiable in one step
+      by `gdb -batch -ex "info locals"` on a program with a known value, which is the only test worth writing.
+      A local that `mem2reg` promoted lives in a register; printing those is a location *list* per live range,
+      which is a different milestone and should be named as one rather than half-done.
+- [ ] **Subprogram DIEs**, which the variables hang from: `DW_TAG_subprogram` per function with `low_pc`,
+      `high_pc` and `DW_AT_frame_base = DW_OP_call_frame_cfa`, plus `DW_AT_external` from the symbol class.
+
+**CodeView/PDB is not a separate capability** - it is the same facts in `link.exe`'s format (`.debug$S` for
+lines and symbols, `.debug$T` for types, which `link /DEBUG` turns into a PDB). It is worth doing only after
+the DIEs above exist, because half of it is a re-encoding of the other half.
+
 **Not in scope, and named so it is not re-litigated**: an optimiser at level 2 (the size is 2.98x
 `clang -O2`'s and the runtime is mixed), SIMD, inlining, the four Cranelift gaps at levels 0/1, and the
 diagnostic-quality work - each is a demand that has not been measured.
