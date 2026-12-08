@@ -1844,7 +1844,15 @@ a compiler they did not write:
       structure and both writers' plumbing are written and compile; what is left is the interner in the
       lowering (to resolve a `Symbol`), the `offset - frame_bytes` sweep, the addresses in the two writers, and
       the `gdb -ex "print x"` gate. See the note in `AUDIT` for `M225`/`M11.4b`.
-- [ ] **Locals, part A**: location lists through `mem2reg` provenance - the complete answer, and the expensive
+- [ ] **Locals, part C**: register-resident locals as location lists - **every prerequisite measured**:
+      `regalloc::positions.intervals` already returns `{start, end}` per value; `encode.rs` pushes one
+      `(offset, span)` per operation, so an operation index becomes an address; `mem2reg` already has `chains`
+      (slot to promoted value) and the slot now carries `Option<Symbol>`. The slice is a named slot with
+      **exactly one store** - `int x = 7; ... x ...` - whose value is one value for its whole live range: one
+      location-list entry `[start, end) -> DW_OP_reg(n)` (or `fbreg` when spilled), in `.debug_loc`. The gate is
+      `gdb` printing a *promoted* local: `7` after the definition, "not available" before it. A slot written
+      more than once needs one list per SSA value joined by ranges, which is the same machinery one step further.
+- [ ] **Locals, part A, superseded by C**: the full provenance - the complete answer, and the expensive
       one. The allocator already has one home per value and knows which values have a range; the missing piece
       is the map from a named variable to the values it became.
 - [ ] **Subprogram DIEs**, which the variables hang from: `DW_TAG_subprogram` per function with `low_pc`,
