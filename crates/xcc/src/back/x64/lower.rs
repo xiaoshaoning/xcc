@@ -14,6 +14,7 @@
 //!   slot has one offset for the whole function, which is why an offset in this file is relative
 //!   to the frame body and the encoder adds the shadow space and the saved registers once.
 
+use super::dwarf;
 use std::collections::{HashMap, HashSet};
 
 use super::{
@@ -55,6 +56,8 @@ fn lower_function(
 ) -> Result<MachineFunction, NotYet> {
     let mut lowerer = FunctionLowering {
         types,
+        names,
+        locals: Vec::new(),
         thread_locals,
         regs: vec![None; func.values().count()],
         next_reg: 0,
@@ -111,6 +114,7 @@ fn lower_function(
         makes_call,
         blocks: lowerer.blocks,
         dynamic_stack: lowerer.dynamic_stack,
+        locals: lowerer.locals,
     })
 }
 
@@ -143,6 +147,13 @@ struct FusedCompare {
 /// The values of one function, the frame slots they use, and the blocks being filled.
 struct FunctionLowering<'a> {
     types: &'a Types,
+    /// The names this module interning, so that a slot's `Symbol` can become the string a debugger shows.
+    /// **The front end cannot do this itself** - it does not own an interner (`ADR-004`) - which is why the name
+    /// travels as a `Symbol` and is resolved here, where the one that can resolve it is (`M11.4b`).
+    names: &'a crate::intern::Interner,
+    /// The locals that stayed in the frame, for the debug information: finished in `run`, where the frame's
+    /// size is known.
+    locals: Vec<dwarf::LocalVariable>,
     /// The thread-local objects of this module, by link name, with their sizes.
     thread_locals: &'a std::collections::HashMap<String, u32>,
     /// A machine register per `cir` value, mints on first use.
@@ -1095,6 +1106,19 @@ impl FunctionLowering<'_> {
                 // `_Alignas` raises an object's alignment and never lowers it (C11 6.7.5p6).
                 let align = self.types.align_of(*ty).unwrap_or(1).max(*alignas);
                 let offset = self.allocate(size, align);
+                if let Some(name) = name {
+                    // **Collected here and finished in `run`**, because the slot's own offset is known now and
+                    // the frame's size - which `body_base` depends on - is the allocator's answer, later.
+                    let (encoding, width) =
+                        dwarf::encoding_of(self.types, *ty).unwrap_or((dwarf::DW_ATE_ADDRESS, 8));
+                    self.locals.push(dwarf::LocalVariable {
+                        name: self.names.resolve(*name).to_owned(),
+                        type_label: self.types.describe_with(*ty, self.names),
+                        size: width,
+                        encoding,
+                        frame_offset: i64::from(offset),
+                    });
+                }
                 let dst = self.address_of(Address::Local(offset), *result, ops);
                 self.classify(dst, Class::Integer);
             }

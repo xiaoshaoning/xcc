@@ -172,6 +172,7 @@ pub(crate) fn load(
         // *object* writer's business.
         lines: _,
         globals: _,
+        functions_debug: _,
     } = image;
     // The unwinder's tables go into the same allocation as the code, for one reason: `.pdata` holds
     // *image-relative* addresses, so `RtlAddFunctionTable` reads them against this base and every

@@ -181,6 +181,9 @@ pub(crate) struct Image {
     /// Every defined file-scope object a debugger can print, with the C facts about it and where it sits in
     /// `.data`. Filled by `assemble` from the descriptions the front end supplied (`M11.4a`).
     pub globals: Vec<dwarf::GlobalVariable>,
+    /// Every function with the locals that live in its frame, ready for the debug information: the addresses
+    /// here are section-relative, and the writers add what they know (`M11.4b`).
+    pub functions_debug: Vec<dwarf::FunctionDebug>,
 }
 
 /// `.xdata` and `.pdata`, laid out once for both consumers: the object writer turns the entries into
@@ -259,6 +262,7 @@ pub(crate) fn assemble(
             })
         })
         .collect();
+    let mut functions_debug: Vec<dwarf::FunctionDebug> = Vec::with_capacity(functions.len());
     let mut allocations = Vec::with_capacity(functions.len());
     let mut text = Vec::new();
     let mut placed = Vec::new();
@@ -290,6 +294,26 @@ pub(crate) fn assemble(
                 .iter()
                 .map(|(offset, span)| (start + offset, *span)),
         );
+        // **A local's location is `rsp + body_base + slot_offset`**, which is the arithmetic `Op::LoadLocal`
+        // already does - the same number from the same place, so the debug information and the code cannot
+        // disagree about where a local is. A function that moves `rsp` (a VLA, an `alloca`) is skipped: its
+        // frame base stops being constant, and a location that is right for part of a function is worse than
+        // none.
+        if !function.dynamic_stack {
+            functions_debug.push(dwarf::FunctionDebug {
+                name: function.name.clone(),
+                low_pc: u64::from(start),
+                high_pc: u64::from(start) + encoded.code.len() as u64,
+                locals: function
+                    .locals
+                    .iter()
+                    .map(|local| dwarf::LocalVariable {
+                        frame_offset: i64::from(encoded.body_base) + local.frame_offset,
+                        ..local.clone()
+                    })
+                    .collect(),
+            });
+        }
         text.extend_from_slice(&encoded.code);
     }
     encode::report_copies();
@@ -303,6 +327,7 @@ pub(crate) fn assemble(
             data,
             unwind,
             globals,
+            functions_debug,
         },
         allocations,
     }
@@ -567,7 +592,8 @@ fn write_object(image: &Image, files: &[crate::source::SourceFile]) -> Vec<u8> {
             .iter()
             .map(|(offset, span)| (u64::from(*offset), *span))
             .collect();
-        let sections_out = dwarf::sections_for(files, &lines, 0, length, &globals, &[]);
+        let sections_out =
+            dwarf::sections_for(files, &lines, 0, length, &globals, &image.functions_debug);
         for (name, bytes) in [
             (".debug_abbrev", sections_out.abbrev),
             (".debug_info", sections_out.info),
@@ -730,6 +756,7 @@ mod tests {
             unwind: Vec::new(),
             lines: Vec::new(),
             globals: Vec::new(),
+            functions_debug: Vec::new(),
         }
     }
 
@@ -765,6 +792,7 @@ mod tests {
                 unwind: Vec::new(),
                 lines: Vec::new(),
                 globals: Vec::new(),
+                functions_debug: Vec::new(),
             },
             &[],
         );

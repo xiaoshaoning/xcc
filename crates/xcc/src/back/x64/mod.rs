@@ -706,6 +706,9 @@ pub(crate) struct MachineFunction {
     /// which means the frame has to be addressed from `rbp` instead. The encoder reads this flag and
     /// nothing else.
     pub dynamic_stack: bool,
+    /// The locals that stayed in the frame, for the debug information: name, type and **frame offset**, which
+    /// the encoder adds `body_base` to because that depends on which registers the allocator saved (`M11.4b`).
+    pub locals: Vec<dwarf::LocalVariable>,
     /// The blocks, in layout order.
     pub blocks: Vec<MachineBlock>,
 }
@@ -996,6 +999,7 @@ mod tests {
             makes_call: false,
             variadic: false,
             dynamic_stack: false,
+            locals: Vec::new(),
             blocks: vec![block],
         };
         let allocation = regalloc::allocate(&func);
@@ -1045,6 +1049,7 @@ mod tests {
             makes_call: false,
             variadic: false,
             dynamic_stack: false,
+            locals: Vec::new(),
             blocks: vec![block],
         }
     }
@@ -1130,6 +1135,7 @@ mod tests {
                 makes_call: false,
                 variadic: false,
                 dynamic_stack: false,
+                locals: Vec::new(),
                 blocks: vec![block],
             };
             let encoded = encode::function(&func, &regalloc::allocate(&func));
@@ -1184,6 +1190,7 @@ mod tests {
             makes_call: false,
             variadic: false,
             dynamic_stack: false,
+            locals: Vec::new(),
             blocks: vec![block],
         };
         let encoded = encode::function(&func, &regalloc::allocate(&func));

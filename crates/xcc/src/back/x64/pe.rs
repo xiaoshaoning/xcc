@@ -530,7 +530,26 @@ impl<'a> Program<'a> {
                     .map(move |global| (global, base + u64::from(global.offset)))
             })
             .collect();
-        self.debug = dwarf::sections_for(self.files, &rows, text_address, end, &described, &[]);
+        // The functions, with their frame-resident locals, moved to the addresses the loader will use. A
+        // unit's own offsets are relative to *its* text, so the unit's landing point is added before the
+        // program base - the same two-part sum the globals above use for data (`M11.4b`).
+        let functions: Vec<dwarf::FunctionDebug> = self
+            .units
+            .iter()
+            .zip(&self.unit_text)
+            .flat_map(|(unit, unit_base)| {
+                let base = text_address + u64::from(*unit_base);
+                unit.functions_debug
+                    .iter()
+                    .map(move |function| dwarf::FunctionDebug {
+                        low_pc: base + function.low_pc,
+                        high_pc: base + function.high_pc,
+                        ..function.clone()
+                    })
+            })
+            .collect();
+        self.debug =
+            dwarf::sections_for(self.files, &rows, text_address, end, &described, &functions);
         let sizes = Sizes::of(self);
         let sections = Sections::new(sizes);
         self.resolve(&sections)?;

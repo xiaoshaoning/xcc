@@ -74,6 +74,9 @@ pub(crate) struct Encoded {
     /// Where each operation begins, from the function's first byte, and the line it was written on.
     /// The image turns these into a map a crash address can be looked up against.
     pub lines: Vec<(u32, Span)>,
+    /// Where the frame's local area starts, as an offset from `rsp`: the number a local's debug location is
+    /// relative to, and the same one `Op::LoadLocal` adds to a slot's own offset (`M11.4b`).
+    pub body_base: i32,
 }
 
 /// `UWOP_PUSH_NONVOL`: `push r64`.
@@ -384,6 +387,7 @@ pub(crate) fn function(func: &MachineFunction, allocation: &Allocation) -> Encod
         code: encoder.code,
         relocations: encoder.relocations,
         unwind,
+        body_base: encoder.body_base,
     }
 }
 

@@ -786,6 +786,45 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M227 - 2026-12-01 - a debugger prints a local that stayed in the frame: 11.4b, part B
+
+```text
+(gdb) break *0x14000efd0        # f's DW_AT_low_pc, from this compiler's own DIE
+(gdb) run
+(gdb) stepi 4                   # `int x = 1` has executed
+$1 = 1
+(gdb) stepi 6                   # `*p = 2` has executed
+$1 = 2
+(gdb) ptype x                   -> type = int
+(gdb) print &x                  -> (int *) 0x5ffee8
+```
+
+`llvm-dwarfdump --verify` says `No errors` on the object and on the image; `DW_TAG_subprogram "f"` carries
+`DW_AT_frame_base (DW_OP_breg7 RSP+0)` with a `DW_TAG_variable "x"` inside it.
+
+**Each fact is where it is known**, which is the whole design:
+
+- the lowering collects a named slot with its **slot offset** - the name is a `Symbol` and the interner is here,
+  so one `resolve` and one `describe_with` per declaration;
+- the encoder was already computing `body_base` to address locals and now returns it, so the location is
+  `body_base + slot_offset` - **the same two numbers `Op::LoadLocal` adds, from the same place**, which is why the
+  debug information and the code cannot disagree about where a local is;
+- a function with `dynamic_stack` is skipped: a VLA or an `alloca` moves `rsp`, and `DW_OP_breg7(0)` stops being
+  the base;
+- the object writer emits section-relative addresses and the linker adds `IMAGE_BASE` after the unit's text
+  address - the two-part sum the globals already use for data.
+
+**One limitation, measured**: eight instructions into `f`, at the `return`, `print x` gives `0` instead of `2`.
+By then the epilogue has adjusted `rsp`, and one `rsp`-relative location cannot cover both halves of a function.
+The value is right for the body, where a breakpoint usually is; the epilogue needs a location *list*, the same
+machinery `11.4c` needs for register-resident values. Recorded rather than half-solved - and it is the reason the
+gdb transcript above steps *instructions* instead of `next`: `next` runs past the frame's life and reads nothing.
+
+Not described, and the reason `M225` measured before this was written: a value `mem2reg` promoted lives in a
+register and moves, which is `11.4c`.
+
+236 unit, 65 exe, 19 real, 58 parse; fmt and clippy clean with and without `--features allocation-count`.
+
 ### M226 - 2026-12-01 - the subprogram shape, and a frame base that cannot disagree with the code
 
 Steps 1 and 2 of `11.4b`, done with exact-match edits and a build after each, because two earlier attempts were

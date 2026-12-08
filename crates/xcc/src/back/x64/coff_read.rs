@@ -198,8 +198,10 @@ pub(crate) fn image(bytes: &[u8]) -> Result<Image, String> {
         },
         unwind: Vec::new(),
         lines: Vec::new(),
-        // A Cranelift object carries no DWARF this compiler wrote: no line table, no described objects.
+        // A Cranelift object carries no DWARF this compiler wrote: no line table, no described objects, and
+        // no functions with frame-resident locals.
         globals: Vec::new(),
+        functions_debug: Vec::new(),
     })
 }
 
