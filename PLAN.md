@@ -1906,6 +1906,12 @@ a compiler they did not write:
       assumed: neither value occurs as a 32-bit or a 64-bit little-endian quantity in any of its 1 278 bytes, so
       the reader is not reading a real part of this object at all.
 
+      **Two more discriminators were tested and eliminated.** The form of `DW_AT_location` - `DW_FORM_data8`
+      instead of `DW_FORM_sec_offset`, since older DWARF spells a loclist pointer that way - fails identically. And
+      the DIE itself is **right**: `llvm-dwarfdump --debug-info` prints `DW_AT_name ("x")`, `DW_AT_type (0x49
+      "int")`, `DW_AT_location (0x00000000: ...)` - the offset is zero, which is where the list is. So the reader
+      is told "the list is at offset 0", reads two numbers that are in no section of the file, and stops.
+
       **One discriminator was tested and eliminated**: a location list's addresses could have needed relocations
       the way a `.debug_line`'s sometimes do. Both sections carry **none** in this object (`.debug_line` three
       times elsewhere, `.debug_loc` zero), and the reader accepts the line table and rejects the list - so the
