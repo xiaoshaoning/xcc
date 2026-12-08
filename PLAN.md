@@ -1782,3 +1782,30 @@ make faster. What follows is ordered: **each step's claim is what the step befor
 - Not rewriting the preprocessor (see 2.2).
 - Not SIMD, not a parallel preprocessor, not caching between compiles.
 - Not the include search: nothing has measured it as slow.
+
+## M11 - the trust surface: debug lines and a second oracle  (M, then freeze)
+
+**The question this answers**: is the compiler finished? Everything that can be *measured against one
+oracle* is done - 15 real fixtures byte-identical, 447 corpus programs agreeing at three levels, 600 random
+programs over four axes. What is missing is not features; it is the two things a user needs in order to trust
+a compiler they did not write:
+
+- [ ] **11.1 Line information a standard tool reads.** `back/x64/coff.rs` already writes `.xccmap`, an
+      address-to-span table of delta-encoded varints - our own format, which no debugger reads, and `AUDIT`
+      records the reason: the mapping had to be collected first, and it is. What is missing is a **standard**
+      section: DWARF `.debug_line` with a minimal `.debug_info`/`.debug_abbrev` so `llvm-dwarfdump
+      --debug-line` and `gdb` can map an address to file and line. The long section names a PE needs
+      (`/4`-style COFF string-table references) are the second half of this, for the linked image.
+      Not in scope: types, variables, `--explain`-style source text, CodeView/PDB.
+- [ ] **11.2 A second oracle.** Every number in this repository is agreement with `clang`. If `clang` and
+      `xcc` misread the standard the same way, nothing notices - `fixed_point` is the only program whose
+      oracle is not clang. `gcc -O0` is on this machine (`15.2.0`) and becomes the second reference for the
+      same corpus, in its own test, with its absence a **failure** rather than a skip, exactly as `clang`'s
+      absence already is.
+- [ ] **11.3 Then freeze optimisation**, and say so in `README.md`: the seven milestones from `M209` to
+      `M219` produced one instruction win of 9 272 bytes and eight refutations, which is what exhausted
+      returns look like. Codegen work resumes when a measurement asks for it, not before.
+
+**Not in scope, and named so it is not re-litigated**: an optimiser at level 2 (the size is 2.98x
+`clang -O2`'s and the runtime is mixed), SIMD, inlining, the four Cranelift gaps at levels 0/1, and the
+diagnostic-quality work - each is a demand that has not been measured.

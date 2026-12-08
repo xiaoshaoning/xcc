@@ -50,6 +50,14 @@ Stated here rather than discovered later.
   no optimiser yet, and that is the next thing to work on rather than a reason for a gap in the
   default. `--explain` is the one mode that means level 0 unless asked otherwise: its listing is
   Cranelift's.
+- **`--run` and a linked program can print differently.** `--run` resolves the C runtime's names from
+  the libraries on the machine and takes the first that answers - `msvcrt.dll`'s `printf` - while a
+  linked image uses this project's own CRT front end over `ucrtbase.dll`. The two disagree about `%e`:
+  `1.250000e+000` in process against `1.250000e+00` as a program. Neither is wrong and the standard
+  permits both, but a program should not change its output because it was run instead of linked, so
+  this is a defect with a name and not a design: the fix is for `--run` to compile the same CRT the
+  linker uses. Until then `tests/differential.rs` compares with `gcc` through **linked** images, and
+  says why (`M220`).
 - **Three things are refused on purpose, and no compiler accepts them.** A file-scope initialiser
   that is not constant (`int h = g + 2;` at file scope - a job for a startup prologue this compiler
   does not generate), `word` as a 32-bit type (another compiler's extension), and `<mex.h>` (MATLAB).

@@ -186,18 +186,20 @@ fn xcc_runs(source: &Path, opt_level: u8) -> Option<(Outcome, Vec<u8>)> {
 }
 
 /// The program compiled by `clang -O0` and run, or `None` when clang will not build it.
-fn clang_runs(source: &Path, exe: &Path) -> Option<(Outcome, Vec<u8>)> {
-    // `-nostdinc` plus our own headers: the two compilers must read the same declarations, or a
-    // program that includes one would be comparing two different programs. It also means every
-    // header xcc ships is checked by a real compiler the moment a corpus program includes it.
-    let built = Command::new("clang")
+/// The executable `compiler -O0` builds and runs, or `None` when it will not build the program.
+///
+/// **One helper, two oracles.** `clang` and `gcc` want the same command line here - `-nostdinc` plus our
+/// own headers, so that a program including one is the *same* program for both of them - and a second copy
+/// of fourteen lines would be a second thing to keep in step (`M220`).
+fn reference_runs(compiler: &str, source: &Path, exe: &Path) -> Option<(Outcome, Vec<u8>)> {
+    let built = Command::new(compiler)
         .args(["-O0", "-std=c99", "-w", "-nostdinc", "-isystem"])
         .arg(headers())
         .arg("-o")
         .arg(exe)
         .arg(source)
         .output()
-        .expect("clang to run");
+        .unwrap_or_else(|error| panic!("{compiler} to run: {error}"));
     if !built.status.success() {
         return None;
     }
@@ -205,6 +207,130 @@ fn clang_runs(source: &Path, exe: &Path) -> Option<(Outcome, Vec<u8>)> {
     command.stdin(Stdio::null());
     let (outcome, out, _) = run(command);
     Some((outcome, out))
+}
+
+fn clang_runs(source: &Path, exe: &Path) -> Option<(Outcome, Vec<u8>)> {
+    reference_runs("clang", source, exe)
+}
+
+/// The executable **this compiler links** and runs, or `None` when it refuses the program.
+///
+/// **Not `--run`**, which is what the clang gate uses: `--run` resolves the C runtime's names from the
+/// libraries on the machine and takes the first that answers, which is `msvcrt.dll`'s `printf`; a linked
+/// image uses this project's own CRT front end over `ucrtbase.dll`. The two print `%e` differently - three
+/// exponent digits against two - so a program can behave one way in process and another as a program. That
+/// is a real difference, and this gate measures the one a user ships (`M220`).
+fn xcc_links(source: &Path, exe: &Path) -> Option<(Outcome, Vec<u8>)> {
+    let built = Command::new(env!("CARGO_BIN_EXE_xcc"))
+        .arg("--opt-level=2")
+        .arg("-o")
+        .arg(exe)
+        .arg(source)
+        .output()
+        .expect("this compiler to run");
+    if !built.status.success() {
+        return None;
+    }
+    let mut command = Command::new(exe);
+    command.stdin(Stdio::null());
+    let (outcome, out, _) = run(command);
+    Some((outcome, out))
+}
+
+/// **`gcc` is the second oracle**, and its absence is a failure for the same reason `clang`'s is: a test
+/// that skips reports `ok` while comparing nothing.
+///
+/// Why a second one at all: every number in this repository is agreement with `clang`. A misreading of
+/// the standard the two share would be invisible - the one program whose oracle is not `clang`
+/// (`fixed_point`, `gcc` on Linux) is the exception that shows the shape of the hole. Here the same
+/// corpus is run through `gcc -O0` and `xcc --opt-level=2` and the answers must match.
+fn gcc_exists() -> bool {
+    Command::new("gcc")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// How many corpus programs `gcc` and this compiler both build, measured: a corpus that stopped being
+/// compared cannot report `ok`.
+const SECOND_ORACLE_COMPARED: usize = 422;
+
+#[test]
+fn the_corpus_runs_like_a_second_oracle() {
+    assert!(
+        gcc_exists(),
+        "the second-oracle gate compares this compiler with `gcc -O0`, and no `gcc` is on PATH: install          one, because a skip here reports ok while checking nothing"
+    );
+    let mut files: Vec<PathBuf> = std::fs::read_dir(corpus())
+        .expect("the corpus is in the repository")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
+        .collect();
+    files.sort();
+    let workers = std::thread::available_parallelism().map_or(4, |count| count.get());
+    let next = AtomicUsize::new(0);
+    let agreed = AtomicUsize::new(0);
+    let compared = AtomicUsize::new(0);
+    let mismatched: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for worker in 0..workers {
+            let (files, next, agreed, compared, mismatched) =
+                (&files, &next, &agreed, &compared, &mismatched);
+            scope.spawn(move || {
+                let exe = std::env::temp_dir().join(format!(
+                    "xcc-second-oracle-{}-{worker}.exe",
+                    std::process::id()
+                ));
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = files.get(index) else {
+                        break;
+                    };
+                    let name = path
+                        .file_name()
+                        .expect("a file name")
+                        .to_string_lossy()
+                        .into_owned();
+                    let ours = again_if_hung(|| xcc_links(path, &exe));
+                    let theirs = again_if_hung(|| reference_runs("gcc", path, &exe));
+                    let _ = std::fs::remove_file(&exe);
+                    let (Some(ours), Some(theirs_val)) = (ours, theirs) else {
+                        continue; // one of them will not build it: the corpus holds non-C99 programs
+                    };
+                    compared.fetch_add(1, Ordering::Relaxed);
+                    if ours == theirs_val {
+                        agreed.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    mismatched.lock().expect("the mismatches").push(format!(
+                        "{name}: xcc {} {:?}, gcc {} {:?}",
+                        ours.0,
+                        String::from_utf8_lossy(&ours.1),
+                        theirs_val.0,
+                        String::from_utf8_lossy(&theirs_val.1)
+                    ));
+                }
+            });
+        }
+    });
+    let agreed = agreed.load(Ordering::Relaxed);
+    let compared = compared.load(Ordering::Relaxed);
+    let mut mismatched = mismatched.into_inner().expect("the mismatches");
+    mismatched.sort();
+    eprintln!("second oracle: {agreed} of {compared} agree with gcc -O0");
+    assert!(
+        mismatched.is_empty(),
+        "the corpus behaves differently from gcc -O0:\n{}",
+        mismatched.join("\n")
+    );
+    // A ratchet, because a corpus that stopped being compared would otherwise report `ok`: the same
+    // hole this file's first gate was built to close.
+    assert!(
+        compared >= SECOND_ORACLE_COMPARED,
+        "{compared} programs were compared with gcc, and {SECOND_ORACLE_COMPARED} used to be"
+    );
 }
 
 #[test]

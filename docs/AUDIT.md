@@ -786,6 +786,49 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M220 - 2026-12-01 - the second oracle, and the first thing it found was us
+
+Everything this repository claims is agreement with `clang`. If `clang` and this compiler misread the standard
+the same way, nothing here would notice - `fixed_point` (oracle `gcc` on Linux) is the one program that is not a
+clang comparison. `gcc 15.2.0` is on this machine, so it becomes the second oracle:
+`tests/differential.rs::the_corpus_runs_like_a_second_oracle` builds each corpus program **with `gcc -O0` and
+with `xcc --opt-level=2`, links both, runs both, and requires the same exit status and the same bytes**.
+
+`reference_runs(compiler, ...)` is now one helper with two callers - `clang` and `gcc` want the identical
+command line, and a second copy of fourteen lines would be a second thing to keep in step.
+
+| | |
+|---|---|
+| corpus programs both build | 422 |
+| agree | **422** |
+| mismatched | 0 |
+
+**Its first finding was not about `gcc`.** On the first run, `dsmoke.c` printed `1.250000e+000` against `gcc`'s
+`1.250000e+00`, and the investigation ended somewhere else entirely: with **`--run` against a linked image**.
+The same program, three ways:
+
+| how it was run | `%e` | `%.9g` of a tie |
+|---|---|---|
+| `xcc --run` (in process) | `1.250000e+000` | `4810.64063` |
+| `xcc -o` then the program | `1.250000e+00` | `4810.64063` |
+| `gcc`, `clang` | `1.250000e+00` | `4810.64062` |
+
+The import tables say why: a linked image imports `ucrtbase.dll` and reaches it through `__stdio_common_vfprintf`
+- this project's own CRT front end - while `--run` resolves the runtime by **coverage with `GetProcAddress`,
+preferring `msvcrt.dll`** because it exports `printf` under that spelling (`back/crt.rs`). Two printf
+implementations, two answers, and a program that changes its output depending on whether it was run or linked.
+Both are permitted by the standard; the surprise is not.
+
+So the gate compares **linked images**, which is what a user ships, and the difference is now a named defect in
+`README.md`'s "what does not work yet" with its fix: `--run` should compile the same CRT the linker uses rather
+than borrowing the machine's. The `%.9g` column is a second, separate fact - this project's CRT reaches
+`ucrtbase` directly while `gcc` and `clang` reach it through msys2's `api-ms-win-crt` sets, which round decimal
+ties differently - and is not this compiler's to fix.
+
+**What the second oracle buys**: 422 programs now have two independent references. A shared misreading has
+somewhere to show itself, and the ratchet (`SECOND_ORACLE_COMPARED = 422`) means the comparison cannot quietly
+stop happening - the hole `M145` found in another suite.
+
 ### M219 - 2026-12-01 - the oracle was comparing runtimes, and three surfaces opened
 
 `M218` generated integer programs only, and wrote down where it could not see: `long long`, floating point,
