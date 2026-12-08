@@ -1873,8 +1873,11 @@ a compiler they did not write:
 
       - `pe.rs` moved a function's `low_pc` and left its promoted ranges behind; they need the same sum;
       - `info()` resolved a promoted variable's register **after** writing the list's two addresses, so an
-        unnameable register left an unterminated list in the section - and that is where the 57 reader errors came
-        from, not from the arithmetic.
+        unnameable register left an unterminated list in the section. **It is a real defect and it was not the
+        source of the 57 reader errors**: the count was 57 before the fix and 57 after it, and a fix that leaves a
+        count identical has not explained it. What the invariance does point at is that *every* list is
+        unreadable rather than one - which is consistent with the section-level disagreement below and not with
+        any single list being malformed.
 
       **What is left is a disagreement with the reader, not with the format.** With both fixed the section holds
       what DWARF 4 asks for - `0x140001117 0x140001142 02 53` and a zero pair, the values a `g` of two
