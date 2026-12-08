@@ -1826,12 +1826,11 @@ a compiler they did not write:
       already uses `..`), and the object/link layers take a small `Vec<VariableDebug { name, ty, location }>`
       built where the C facts are - which is the same shape as `M217`'s rule: the reason goes where the
       decision is made.
-- [ ] **Locations.** A global that survives is `DW_OP_addr(link address)`. A local that `mem2reg` did **not**
-      promote is still a frame slot, and the lowering already computes its offset; the frame base is
-      `DW_OP_call_frame_cfa` and the location is `DW_OP_fbreg(offset - frame_bytes)` - verifiable in one step
-      by `gdb -batch -ex "info locals"` on a program with a known value, which is the only test worth writing.
-      A local that `mem2reg` promoted lives in a register; printing those is a location *list* per live range,
-      which is a different milestone and should be named as one rather than half-done.
+- [x] **Locations** (`M224`, `M227`). A global that survives is `DW_OP_addr(link address)`, absolute in an image
+      because the image is fixed-base and `gdb` takes the address literally. A local that `mem2reg` did **not**
+      promote is a frame slot, and its location is `DW_OP_fbreg(body_base + slot offset)` from a base of
+      `DW_OP_breg7(0)` - `rsp`, the register the encoder already addresses locals from, so the two cannot drift.
+      A local that `mem2reg` promoted lives in a register and moves: that is the location list `M11.4c` is for.
 - [x] **Globals a debugger can print** (`M224`): types, variable DIEs, `DW_OP_addr`, and the channel from
       `cir::Global` through both writers. `gdb` answers `print counter` with `7` and `ptype counter` with `int`.
       Two defects cost this milestone twice: the abbreviation terminator is a **pair** of zero bytes, and a
@@ -1839,11 +1838,11 @@ a compiler they did not write:
 - [x] **The name channel** (`M225`): `Inst::Slot` carries `Option<Symbol>`, the declaration path fills it, and
       `XCC_LOCALS` counts what survives. The measurement decided the rest: ordinary locals are promoted, so a
       frame-relative location alone would describe almost nothing.
-- [ ] **Locals, part B (staged)**: `DW_TAG_subprogram` with `DW_AT_frame_base = DW_OP_call_frame_cfa` and a
-      `DW_OP_fbreg` variable per surviving named slot - exact, and the half that needs no provenance. The DIE
-      structure and both writers' plumbing are written and compile; what is left is the interner in the
-      lowering (to resolve a `Symbol`), the `offset - frame_bytes` sweep, the addresses in the two writers, and
-      the `gdb -ex "print x"` gate. See the note in `AUDIT` for `M225`/`M11.4b`.
+- [x] **Locals, part B** (`M226`, `M227`): `DW_TAG_subprogram` and a `DW_OP_fbreg` variable per surviving
+      named slot - exact, and the half that needs no provenance. **The frame base is `DW_OP_breg7(0)`, not
+      `DW_OP_call_frame_cfa`**, for the reason in the subprogram entry below. `gdb` prints such a local: `1` after
+      its store, `2` after the pointer write. One limitation is measured and recorded: past the epilogue the
+      `rsp`-relative location is stale, because one location cannot cover both halves of a function.
 - [ ] **Locals, part C**: register-resident locals as location lists - **every prerequisite measured**:
       `regalloc::positions.intervals` already returns `{start, end}` per value; `encode.rs` pushes one
       `(offset, span)` per operation, so an operation index becomes an address; `mem2reg` already has `chains`
@@ -1852,11 +1851,22 @@ a compiler they did not write:
       location-list entry `[start, end) -> DW_OP_reg(n)` (or `fbreg` when spilled), in `.debug_loc`. The gate is
       `gdb` printing a *promoted* local: `7` after the definition, "not available" before it. A slot written
       more than once needs one list per SSA value joined by ranges, which is the same machinery one step further.
+
+      **Two hazards, and the first version of this note named the wrong one.** *Every* operation has an entry in
+      `Encoded::lines` - the loop pushes one unconditionally - so the map is simpler than "only operations with
+      a span" suggests, and the subtlety is the opposite: `at` is read *before* the operation writes, so an
+      operation that emits nothing **shares its address with the one after it** and a live range can have
+      `start == end`. Such a range must be **dropped**: a zero-length entry tells a debugger a variable was in a
+      register for no time at all. And confirm that the interval positions are the same flat order as
+      `Encoded::lines` before trusting the arithmetic - the first test should be a function with **two blocks
+      and a call**, because an index off by one block is off by everything after it.
 - [ ] **Locals, part A, superseded by C**: the full provenance - the complete answer, and the expensive
       one. The allocator already has one home per value and knows which values have a range; the missing piece
       is the map from a named variable to the values it became.
-- [ ] **Subprogram DIEs**, which the variables hang from: `DW_TAG_subprogram` per function with `low_pc`,
-      `high_pc` and `DW_AT_frame_base = DW_OP_call_frame_cfa`, plus `DW_AT_external` from the symbol class.
+- [x] **Subprogram DIEs** (`M226`, `M227`): `DW_TAG_subprogram` per function with `low_pc`, `high_pc` and
+      `DW_AT_frame_base` - which is **`DW_OP_breg7(0)`, `rsp`**, not `DW_OP_call_frame_cfa`: the encoder already
+      addresses locals as `[rsp + body_base + offset]`, so the base is the register the code uses and there is no
+      second rule to keep in step. A function that moves `rsp` (a VLA, an `alloca`) is skipped.
 
 **CodeView/PDB is not a separate capability** - it is the same facts in `link.exe`'s format (`.debug$S` for
 lines and symbols, `.debug$T` for types, which `link /DEBUG` turns into a PDB). It is worth doing only after
