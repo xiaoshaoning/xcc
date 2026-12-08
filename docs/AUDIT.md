@@ -810,7 +810,7 @@ writer must drop those. The review then deleted `covered`, which was the same fa
 twice: one field fewer, and the equivalence is now by construction.
 
 **M232** counted named slots by how many times they are stored, because `11.4c` is only worth building if
-single-store locals are common: `sqlite3.c` 4 936 of 8 603 (57%), `lua/lapi.c` 168 of 205 (85%). The review found
+single-store locals are common: `sqlite3.c` 4 936 of 8 603 (57%), `lua/lapi.c` 168 of 205 (**82%**). The review found
 the whole instrument body running in **release** (M199's defect in a new place) and all four instruments printing
 zeros in a release build, which reads as "measured, and the answer is zero"; each report now says it counted
 nothing, and the question is asked in one place, `allocations::instruments_counted`.
@@ -821,6 +821,19 @@ exactly one store, filled by `mem2reg` where the name and the value are both in 
 two stores in one block and one map entry. `stores_at` counts store instructions now, and the corrected numbers
 are 4 936 and 168 - the conclusion survives by 73 slots on `sqlite3.c`, having been reached before anyone checked
 what `len()` meant.
+
+**Two risks this review found and did not fix**, because both are contained and both want a measurement first:
+
+- **`mem2reg` builds a `HashMap` of slot names on every function, in release, whether or not `-g` is on.** It is
+  the cost the `M232` review had just removed from the instrument, reintroduced for real information - but the
+  information is *off by default*, so the default build pays for data nobody asked for. The allocation ratchet
+  has not moved (it runs in debug), so nothing measures it yet: the honest next step is a count of the map's
+  size on `sqlite3.c`, not a guess at its cost.
+- **A recorded value can be deleted by a later pass.** `fold` and `dce` run after `mem2reg`, and a `VariableDebug`
+  naming a value whose instruction they removed would be a dangling reference. It is contained rather than fixed:
+  the writer already asks the allocator whether a value has a live range (`live_location`), and a value with no
+  instruction has no range, so it produces no location list. That is a guard, not a test - and a guard nobody has
+  watched fire is a comment.
 
 **Where 11.4c stands**: ranges exported, provenance recorded, both tested in both directions; the remaining links
 are the lowered value's location (regalloc answers it), the operation-range-to-address map (`Encoded::lines`), the
