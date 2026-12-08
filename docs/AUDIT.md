@@ -852,6 +852,39 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M240 review - 2026-12-01 - the fix was right and its test recorded the bug
+
+Two findings, one in the product and one in the gate that was supposed to protect it.
+
+**The product: half the range moved and half did not.** `M240` moved the start of a location list to the operation
+after the definition and left the end where it was. A range in operations is bounded by the *starts* of its first
+and last operation; a range in addresses must be bounded by the **ends** of those two operations. Moving only the
+start truncated every list by one operation, and for `int y = n * 3; return y + 1;` - defined and used on
+consecutive operations - it left a range that contained nothing, so the value was dropped entirely:
+
+```text
+(gdb) break short1.c:6      <- `return y + 1;`, where y is live
+(gdb) print y  ->  <optimized out>        before this review
+```
+
+Both ends move now, `(start, end)` maps to `(address(start + 1), address(end + 1))`, and the three properties hold
+at once: `y` at its use is `63`; `x` at the line that defines it is `<optimized out>`; `x` one step later is `42`.
+
+**The gate: an assertion that named the bug as the expected behaviour.** The unit test case `(0, 1)` asserted
+`None` - "a value dead at the next operation has no range at all" - which is exactly the truncation above, written
+down as a requirement. It was added in the same commit as the fix, from the same wrong model. `(0, 1)` is now
+`Some((8, 16))`, and `(4, 4)` keeps the empty case that `M231` is about. **A test written from the same
+understanding as the code it tests agrees with the code, not with the machine.**
+
+**And a shape that could not say what it meant.** `PromotedVariable` carried `register: Option<u8>` next to `start`
+and `end`, so "no location" was `(None, 0, 0)` - three numbers of which two mean nothing, a value a later reader
+would eventually use. It is `location: Option<VariableLocation>` now: the register and the addresses exist
+together or not at all, `pe.rs` relocates one field instead of two, and the emitter has one `Option` to match on
+instead of a pair of nested ones.
+
+Gates: 241 unit, 58 parse, 65 exe, 19 real, 6 invalid, 8 x64, 41 CLI, 5 hostile, 2 differential; `--verify`
+`No errors`; fmt and clippy clean with and without `--features allocation-count`.
+
 ### M240 - 2026-12-01 - a location is true after the operation that makes it true
 
 The defect `M238` named, measured with the probe it asked for - a call between the definition and the last use, and

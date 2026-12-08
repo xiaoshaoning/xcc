@@ -168,7 +168,11 @@ pub(crate) fn location_range(
     (start, end): (usize, usize),
     address: impl Fn(usize) -> u64,
 ) -> Option<(u64, u64)> {
-    (start + 1 < end).then(|| (address(start + 1), address(end)))
+    // **Both ends move by one operation, and they move for the same reason**: a range in operations is bounded by
+    // the *starts* of its first and last operation, while a range in addresses must be bounded by the end of the
+    // defining operation and the end of the last one. Moving only the start made `int y = n * 3; return y + 1;`
+    // report `y` as optimized out at its own use (`M240` review).
+    (start < end).then(|| (address(start + 1), address(end + 1)))
 }
 
 /// A local that lives in a register over a stretch of the function - one entry of a location list.
@@ -178,13 +182,19 @@ pub(crate) struct PromotedVariable {
     pub type_label: String,
     pub size: u8,
     pub encoding: u8,
-    /// The register it lives in, by the **x86-64 encoding number** this back end uses (`Reg(n)`);
-    /// [`dwarf_register`] turns it into DWARF's own numbering, which is not the same one.
-    ///
-    /// **`None` means the value has no home, and the DIE is still written** - with an *empty* location list, which
-    /// is DWARF's way of saying "this variable exists and is not available here". Skipping the DIE instead lost the
-    /// type as well, so `ptype` failed for a variable the source declares (`M238`).
-    pub register: Option<u8>,
+    /// **`None` means the value has no location, and the DIE is still written** - with an *empty* location list,
+    /// which is DWARF's way of saying "this variable exists and is not available here". Skipping the DIE instead
+    /// lost the type as well, so `ptype` failed for a variable the source declares (`M238`).
+    pub location: Option<VariableLocation>,
+}
+
+/// Where a promoted value is, and over which addresses - the two facts that make a location list entry, kept
+/// together because either one without the other is not a location at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VariableLocation {
+    /// The register, by the **x86-64 encoding number** this back end uses (`Reg(n)`); [`dwarf_register`] turns it
+    /// into DWARF's own numbering, which is not the same one.
+    pub register: u8,
     /// The addresses the range spans: `[start, end)`, both real code offsets.
     pub start: u64,
     pub end: u64,
@@ -531,13 +541,10 @@ fn info(
             // program with a CRT (`M235`).
             // A local with no home still gets its DIE; only a register DWARF cannot name is dropped, because a
             // list that names the wrong register is worse than one that says nothing.
-            let register = match local.register {
-                Some(encoding) => match dwarf_register(encoding) {
-                    Some(register) => Some(register),
-                    None => continue,
-                },
-                None => None,
-            };
+            let location = local.location.and_then(|location| {
+                dwarf_register(location.register)
+                    .map(|register| (register, location.start, location.end))
+            });
             varint(&mut body, 5);
             text(&mut body, &local.name);
             let index = types
@@ -549,11 +556,11 @@ fn info(
             // reader wants exactly that: `.debug_loc` in a version-4 unit is not implemented for COFF at all,
             // while a `.debug_loclists` list addressed this way is accepted (`M236`).
             body.extend_from_slice(&(loc.len() as u32).to_le_bytes());
-            match register {
-                Some(register) => {
+            match location {
+                Some((register, start, end)) => {
                     loc.push(DW_LLE_START_END);
-                    loc.extend_from_slice(&local.start.to_le_bytes());
-                    loc.extend_from_slice(&local.end.to_le_bytes());
+                    loc.extend_from_slice(&start.to_le_bytes());
+                    loc.extend_from_slice(&end.to_le_bytes());
                     // **One byte of expression**: `DW_OP_reg0` + n carries its register in the opcode and has no
                     // operand. Declaring two read the terminator as part of the expression and left the list
                     // unterminated - the same off-by-one the constructed control had (`M236`).
@@ -915,9 +922,11 @@ mod tests {
                 // `rcx`, by the encoding number this back end uses: DWARF calls it 2, not 1. The first
                 // version of this test used `rbx`, whose two numbers agree, so it could not see the
                 // difference - and every other register would have been mislabelled.
-                register: Some(1),
-                start: 0x1004,
-                end: 0x100c,
+                location: Some(VariableLocation {
+                    register: 1,
+                    start: 0x1004,
+                    end: 0x100c,
+                }),
             }],
         };
         let sections = sections(
@@ -979,13 +988,27 @@ mod tests {
         let address = |index: usize| index as u64 * 8;
         assert_eq!(
             location_range((0, 5), address),
-            Some((8, 40)),
-            "the list starts one operation after the definition"
+            Some((8, 48)),
+            "the list runs from the end of the defining operation to the end of the last use"
         );
+        // **The case the review measured**: a value defined and used immediately is live during its use, so it keeps
+        // a location - one operation wide, not none. Dropping it made `print y` say `optimized out` at `return y`.
+        assert_eq!(
+            location_range((3, 4), address),
+            Some((32, 40)),
+            "a value used by the very next operation is available there"
+        );
+        // **An assertion written before the review recorded the bug it was supposed to catch**: it said a value
+        // used by the next operation has no range, which is the behaviour that made `print y` say `optimized out`.
         assert_eq!(
             location_range((0, 1), address),
+            Some((8, 16)),
+            "a value whose only live point is the next operation is available over that operation"
+        );
+        assert_eq!(
+            location_range((4, 4), address),
             None,
-            "a value dead at the next operation has no range at all"
+            "a value with no live extent has no range at all"
         );
     }
 

@@ -339,23 +339,23 @@ pub(crate) fn assemble(
                         // line stops *at* that operation, before it has run - so opening there made a debugger
                         // print the register's previous content as if it were the variable (`M240`):
                         // `int x = n * 2;` read as 21, which is `n`.
-                        let (register, start, end) = match (register, range) {
-                            (Some(register), Some(range)) => {
-                                match dwarf::location_range(range, address) {
-                                    Some((start, end)) => (Some(register), start, end),
-                                    None => (None, 0, 0),
-                                }
-                            }
-                            _ => (None, 0, 0),
+                        // **No sentinel numbers**: "in this register over these addresses" is one value or it is
+                        // absent, so a caller cannot read an address that was never computed.
+                        let location = match (register, range) {
+                            (Some(register), Some(range)) => dwarf::location_range(range, address)
+                                .map(|(start, end)| dwarf::VariableLocation {
+                                    register,
+                                    start,
+                                    end,
+                                }),
+                            _ => None,
                         };
                         dwarf::PromotedVariable {
                             name: local.name.clone(),
                             type_label: local.type_label.clone(),
                             size: local.size,
                             encoding: local.encoding,
-                            register,
-                            start,
-                            end,
+                            location,
                         }
                     })
                     .collect(),

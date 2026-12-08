@@ -558,8 +558,11 @@ impl<'a> Program<'a> {
                             .promoted
                             .iter()
                             .map(|local| dwarf::PromotedVariable {
-                                start: base + function.low_pc + local.start,
-                                end: base + function.low_pc + local.end,
+                                location: local.location.map(|location| dwarf::VariableLocation {
+                                    start: base + function.low_pc + location.start,
+                                    end: base + function.low_pc + location.end,
+                                    ..location
+                                }),
                                 ..local.clone()
                             })
                             .collect(),
