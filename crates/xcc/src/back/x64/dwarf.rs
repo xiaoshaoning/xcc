@@ -654,6 +654,85 @@ mod tests {
     }
 
     #[test]
+    fn a_function_carries_its_frame_resident_locals() {
+        // **This path had no test and no caller**: every writer passed an empty function list while the DIE
+        // emission was written, so nothing exercised it (`M226` review). A test that builds one function and
+        // reads the bytes back is the smallest thing that would notice a mistake in it.
+        let function = FunctionDebug {
+            name: "f".to_owned(),
+            low_pc: 0x1000,
+            high_pc: 0x1010,
+            locals: vec![LocalVariable {
+                name: "x".to_owned(),
+                type_label: "int".to_owned(),
+                size: 4,
+                encoding: DW_ATE_SIGNED,
+                frame_offset: -8,
+            }],
+        };
+        let info = sections(
+            "t.c",
+            &["t.c".to_owned()],
+            &[],
+            0x1000,
+            0x1010,
+            &[],
+            &[function],
+        )
+        .info;
+        let length = u32::from_le_bytes([info[0], info[1], info[2], info[3]]) as usize;
+        assert_eq!(length + 4, info.len());
+
+        // The base type, then the subprogram, then the local inside it, then two zero codes: the local's
+        // parent's children end, and the unit's do.
+        let int_at = info
+            .windows(4)
+            .position(|window| window == b"int\0")
+            .expect("the base type's name");
+        let type_code_at = int_at - 1;
+        let function_at = info
+            .windows(2)
+            .position(|window| window == b"f\0")
+            .expect("the function's name")
+            - 1;
+        assert_eq!(info[function_at], 4, "a subprogram's abbreviation code");
+        let after_name = function_at + 3; // the code, `f`, and its NUL
+        assert_eq!(
+            &info[after_name..after_name + 8],
+            &0x1000u64.to_le_bytes(),
+            "the function's address"
+        );
+        assert_eq!(
+            &info[after_name + 8..after_name + 16],
+            &0x10u64.to_le_bytes(),
+            "its length, not its end"
+        );
+        // The frame base: an expression of two bytes, `DW_OP_breg7` and a zero operand.
+        let frame_base = after_name + 16;
+        assert_eq!(info[frame_base], 2, "the expression's length");
+        assert_eq!(info[frame_base + 1], DW_OP_BREG7);
+        assert_eq!(info[frame_base + 2], 0);
+
+        let local_at = frame_base + 3;
+        assert_eq!(info[local_at], 3, "the local's abbreviation code");
+        assert_eq!(&info[local_at + 1..local_at + 3], b"x\0");
+        let reference = u32::from_le_bytes(info[local_at + 3..local_at + 7].try_into().unwrap());
+        assert_eq!(
+            reference, type_code_at as u32,
+            "the local's type is the shared one"
+        );
+        // The location: two bytes, `DW_OP_fbreg`, and the offset as a signed LEB128 - so `-8` is one byte.
+        assert_eq!(info[local_at + 7], 2);
+        assert_eq!(info[local_at + 8], DW_OP_FBREG);
+        assert_eq!(info[local_at + 9], 0x78, "-8 in a signed LEB128");
+        assert_eq!(
+            &info[info.len() - 2..],
+            &[0, 0],
+            "both child lists are closed"
+        );
+    }
+
+    #[test]
     fn the_header_says_what_the_program_assumes() {
         // Everything below indexes into this header, and a reader that disagrees about `line_base`,
         // `line_range` or `opcode_base` decodes the same bytes into different lines - so the constants
