@@ -1892,9 +1892,21 @@ a compiler they did not write:
       One error for one promoted variable, and the reader starts reading a list at **offset 0x12** while the
       list this compiler wrote begins at **offset 0**. Everything else follows from that: the DIE's
       `DW_AT_location` and the section disagree about where the list is, and no reader can recover. The next
-      measurement is one line of instrument: print `loc.len()` where the DIE is written and compare it with the
-      offset the DIE carries - the same rule this file keeps rediscovering, that the fastest way past a wrong
-      number is to print the number next to it.
+      measurement was one line of instrument, and it exonerated every handle on this side:
+
+      | what was checked | what it says |
+      |---|---|
+      | the offset in the DIE | `LOC DIE x offset 0` - the first list, as expected |
+      | the section | 34 bytes: `00000000 00000006 02 50` and a zero pair - `[0, 6) -> rax` |
+      | the section's registration | `llvm-readobj` resolves the name to `.debug_loc`, size 34, at `0x378` |
+
+      A list of one entry whose range is the function's own code, in a correctly named and sized section, addressed
+      by an offset of zero. That is DWARF 4's format as far as this project can check it, and the reader still
+      reports `[0x12, 0x5014)` - numbers that are in no section of the file. So the next experiment is not another
+      reading of our bytes; it is a **constructed control**: the smallest possible object with one CU, one
+      subprogram and one list, written by hand as bytes, to find out whether the reader accepts the format at all
+      or wants something else for a COFF/PE (a `DW_AT_loclists_base`, or `.debug_loclists`) - and the answer to
+      that decides whether this is our defect or a format choice.
 
       **What is left is a disagreement with the reader, not with the format.** With both fixed the section holds
       what DWARF 4 asks for - `0x140001117 0x140001142 02 53` and a zero pair, the values a `g` of two
