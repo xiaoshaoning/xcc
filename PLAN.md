@@ -1879,6 +1879,23 @@ a compiler they did not write:
         unreadable rather than one - which is consistent with the section-level disagreement below and not with
         any single list being malformed.
 
+      **The oracle did not materialise, and the search was split instead.** `clang -O2 -gdwarf-4 -c` on a probe
+      with two locals emits **no `.debug_loc` at all** - its optimiser either drops the locals or inlines their
+      locations - so there is nothing to compare against. What did help was asking whether the **object** verifies,
+      where the same bytes are written into a file with one unit:
+
+      ```text
+      object: error: Invalid DW_AT_location occurred 1 time(s).
+      object: .debug_loc 0x0: unexpected end of data at offset 0x22 while reading [0x12, 0x5014)
+      ```
+
+      One error for one promoted variable, and the reader starts reading a list at **offset 0x12** while the
+      list this compiler wrote begins at **offset 0**. Everything else follows from that: the DIE's
+      `DW_AT_location` and the section disagree about where the list is, and no reader can recover. The next
+      measurement is one line of instrument: print `loc.len()` where the DIE is written and compare it with the
+      offset the DIE carries - the same rule this file keeps rediscovering, that the fastest way past a wrong
+      number is to print the number next to it.
+
       **What is left is a disagreement with the reader, not with the format.** With both fixed the section holds
       what DWARF 4 asks for - `0x140001117 0x140001142 02 53` and a zero pair, the values a `g` of two
       instructions should have - and `llvm-dwarfdump` still reports `[0x12, 0x5314)`, numbers that appear nowhere
