@@ -1867,7 +1867,25 @@ a compiler they did not write:
       wrong: `[0x12, 0x5314)` for a two-instruction function, and `--verify` reported 57 invalid locations - the
       CRT's own promoted locals, so the machinery ran and the arithmetic did not.
 
-      **The cause is a hypothesis, not a finding.** The first version of this entry stated "the offsets are
+      **The hypothesis was then measured, and it was right.** With `XCC_LOC` printing the raw numbers:
+      `LOC x start 0 end 1 ranges 1 lines 1 fnstart 0 codelen 6` - the indices are in range, nothing fell back, and
+      the addresses were simply unit-relative. Two further defects fell out of fixing it:
+
+      - `pe.rs` moved a function's `low_pc` and left its promoted ranges behind; they need the same sum;
+      - `info()` resolved a promoted variable's register **after** writing the list's two addresses, so an
+        unnameable register left an unterminated list in the section - and that is where the 57 reader errors came
+        from, not from the arithmetic.
+
+      **What is left is a disagreement with the reader, not with the format.** With both fixed the section holds
+      what DWARF 4 asks for - `0x140001117 0x140001142 02 53` and a zero pair, the values a `g` of two
+      instructions should have - and `llvm-dwarfdump` still reports `[0x12, 0x5314)`, numbers that appear nowhere
+      in the bytes at the address the section header gives. The next step is an oracle: `clang -gdwarf-4 -g -c`
+      writes a `.debug_loc` this machine's readers accept, so the two can be compared byte for byte - and the
+      question to ask is whether a reader wants DWARF 5's `.debug_loclists` here rather than the section it is
+      being given.
+
+      **The earlier hypothesis framing is kept below** because it records how the diagnosis was reached before it
+      was measured, and because the first version of the entry had stated it as fact. The first version of this entry stated "the offsets are
       unit-relative and a DIE carries an absolute address" as though it had been measured; it was inferred from
       the shape of the numbers. Two candidates fit, and one run decides between them: print the raw `start` and
       `end` operation indices, `allocation.ranges.len()`, `encoded.lines.len()` and the function's `start` for the
