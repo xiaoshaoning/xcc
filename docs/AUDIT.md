@@ -786,6 +786,61 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M222 - 2026-12-01 - the linked program carries its lines too, and `11.1` closes
+
+`M221` put DWARF in the **object**. A user links a program, so the half that matters is the image - and the
+image writer had three obstacles, each of them structural rather than cosmetic.
+
+**1. `.reloc` has to be last.** Its size is only known once the addresses are, which is why it was placed with a
+size of zero and written after everything else. Three sections placed after it would have been laid out over its
+bytes, so the debug sections go **before** it in both the layout and the section list.
+
+**2. A section header is eight bytes and `.debug_abbrev` is thirteen.** A PE (and a COFF object) spells a longer
+name as `/N`, an offset into the file's string table - and the table is written at the *end* of the file, after
+the symbol table, while the headers are written first. So the string table is now built once, up front, for
+sections and symbols together; `string_table(&sections, &symbols)` returns the bytes and the offsets, the
+headers write `/N` from it, and the symbol table reuses the same buffer rather than starting a second one. The
+image had a string table already, for symbol names longer than eight bytes; this is the same table, now also
+answering for sections.
+
+**3. A debugger wants image addresses, not `.text` offsets.** The spans are relative to `.text`, and `.text` is
+mapped at its RVA - 0x1000 here - so a line table written from the raw offsets names addresses the loader never
+uses. The rows are moved by `.text`'s address and the unit's `low_pc`/`high_pc` become that address and the
+address after the last byte.
+
+**One compile unit for the whole program**, merged the way `.text` is: a link of ten units gets one file table
+(the files of all ten) and one line program covering every address in `.text` order. The object writer and the
+linker build it through the same function, `dwarf::sections_for`, which is also where a span's file index is
+**deduplicated** - the same header is read by every unit, and `llvm-dwarfdump` warned about the duplicate
+(`prologue.file_names[25] is a duplicate of file_names[5]`) on a table that is indexed by number anyway.
+
+The result, on a linked program:
+
+```text
+llvm-dwarfdump --debug-info:  DW_AT_name ("xcc-crt/main.c")
+                              DW_AT_low_pc (0x0000000000001000)
+                              DW_AT_high_pc (0x000000000000f3d6)
+llvm-dwarfdump --debug-line:  0x1007 line 45 file 1
+                              0x100c line 48 file 1
+                              0x101a line 52 file 1
+llvm-dwarfdump --verify:      No errors.
+```
+
+and the program still runs and prints what it printed before, which is the gate that matters: the sections are
+`IMAGE_SCN_MEM_DISCARDABLE`, nothing maps them, and a linker that got the layout wrong would break the *program*
+rather than the debug info.
+
+**So `M11.1` is done**, and the plan's two trust-surface items are both closed: line information a standard tool
+reads, at both the object and the image, and a second oracle (`M220`).
+
+**What it still does not do**, so nobody discovers it later: no types, no variables, no function DIEs (so a
+debugger can step and break by file and line but cannot print a local), and no CodeView/PDB - `link.exe`'s
+`/DEBUG` path needs PDB, and this is DWARF, which gdb and lldb read directly.
+
+All suites green after the change: 234 unit, 65 exe, 19 real, 7 x64, 41 CLI, 5 hostile, 6 invalid, 58 parse, 1
+allocation ratchet, differential 2/2 (clang and gcc); fmt and clippy clean with and without
+`--features allocation-count`.
+
 ### M221 - 2026-12-01 - line information a debugger reads, and the four things that made it unreadable
 
 `M11.1` of the plan. `.xccmap` already recorded an address for every source span - that is this compiler's own

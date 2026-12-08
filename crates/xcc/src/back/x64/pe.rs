@@ -8,7 +8,7 @@
 //! The design decisions, once each:
 //!
 //! - **Every function is in `.text`**, in the order the units were assembled, so a `REL32` is a
-//!   subtraction. A call to an import goes through a six-byte thunk, `jmp [rip+slot]`, because the
+//!   subtraction. A call to an import goes through a six-byte thunk, `jmp [rip+slot]`, because
 //!   encoder emits only `E8 rel32` and a thunk is what makes a library function reachable by one.
 //! - **Every object is in `.data`**, writable; an `ADDR64` there becomes an absolute address *and* an
 //!   entry in `.reloc`, so the program works at the base it is given and at any other Windows picks.
@@ -20,6 +20,7 @@
 //!   `crates/xcc-crt/src/main.c`, so the first program this linker links is one this compiler
 //!   compiled.
 
+use super::dwarf;
 use std::collections::BTreeMap;
 
 use super::coff::{self, Image};
@@ -55,8 +56,14 @@ const DOS_HEADER: u32 = 0x40;
 const OPTIONAL_HEADER: u32 = 240;
 /// One section header.
 const SECTION_HEADER: u32 = 40;
-/// Six sections: code, data, read-only data, the unwinder's two tables, and the relocations.
-const SECTIONS: u32 = 6;
+/// **Nine sections**: code, data, read-only data, the unwinder's two tables, the relocations, and the three
+/// DWARF sections - which are always present, at least as zero-length sections, because a section's index is
+/// what a symbol and a header count on.
+const SECTIONS: u32 = 9;
+
+/// `IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_DISCARDABLE`: debug information, which
+/// a loader may throw away and a debugger reads from the file.
+const DEBUG_FLAGS: u32 = 0x4200_0040;
 
 /// `IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ`.
 const CODE_FLAGS: u32 = 0x6000_0020;
@@ -114,8 +121,9 @@ pub(crate) fn link(
     units: &[Image],
     entry: &str,
     imports: &[Imported<'_>],
+    files: &[crate::source::SourceFile],
 ) -> Result<Linked, LinkError> {
-    let mut program = Program::gather(units, imports)?;
+    let mut program = Program::gather(units, imports, files)?;
     program.entry = *program
         .functions
         .get(entry)
@@ -166,6 +174,12 @@ struct Program<'a> {
     text_addr64: Vec<u32>,
     /// Where the entry point is, from `.text`'s start.
     entry: u32,
+    /// The three DWARF sections for the whole program, merged from every unit's spans the way `.text` was
+    /// merged: one compile unit whose file table is every file the link read. Built in `write`, because a
+    /// line table wants the *finished* `.text` - an import thunk has a row like any other instruction.
+    debug: dwarf::Sections,
+    /// The files the link read, indexed by the spans' `file` field: what the DWARF file table is made of.
+    files: &'a [crate::source::SourceFile],
     /// How many bytes one thread's copy of every `_Thread_local` object is. The runtime allocates
     /// that much per thread on first use; the linker is the only place that can add the objects up,
     /// which is why the number is a word in `.data` rather than an immediate in the code.
@@ -219,7 +233,11 @@ struct Slot {
 
 impl<'a> Program<'a> {
     /// Concatenate the units, and give each import its slot and its thunk.
-    fn gather(units: &'a [Image], imports: &[Imported<'a>]) -> Result<Self, LinkError> {
+    fn gather(
+        units: &'a [Image],
+        imports: &[Imported<'a>],
+        files: &'a [crate::source::SourceFile],
+    ) -> Result<Self, LinkError> {
         let mut program = Program {
             units,
             functions: BTreeMap::new(),
@@ -234,6 +252,8 @@ impl<'a> Program<'a> {
             addr64: Vec::new(),
             text_addr64: Vec::new(),
             entry: 0,
+            debug: dwarf::sections_for(files, &[], 0, 0),
+            files,
             thread_block: 0,
         };
         // C99 6.9p5: one external definition of each name in a program, and 6.9.2p2: a *tentative*
@@ -479,6 +499,20 @@ impl<'a> Program<'a> {
 
     /// Lay the sections out, fill the relocations in, then write the file.
     fn write(&mut self) -> Result<Vec<u8>, LinkError> {
+        // **Before the sizes, because the sizes count them.** The line table covers every operation the
+        // program has, in `.text` order, and `.text` is finished by now - the thunks were appended during
+        // `gather`, and their rows are as real as a function's.
+        // **The rows are `.text`-relative and a debugger wants image-relative addresses**, so `.text`'s
+        // own runtime address is added here - it is the number the PE header will carry, and a line
+        // table that disagreed with it would describe an address the loader never uses.
+        let text_address = Sections::new(Sizes::of(self)).text.address;
+        let rows: Vec<(u32, crate::diag::Span)> = self
+            .lines()
+            .into_iter()
+            .map(|(offset, span)| (text_address + offset, span))
+            .collect();
+        let end = text_address + self.text.len() as u32;
+        self.debug = dwarf::sections_for(self.files, &rows, text_address, end);
         let sizes = Sizes::of(self);
         let sections = Sections::new(sizes);
         self.resolve(&sections)?;
@@ -589,6 +623,9 @@ struct Sizes {
     rdata: u32,
     pdata: u32,
     xdata: u32,
+    debug_abbrev: u32,
+    debug_info: u32,
+    debug_line: u32,
     // No `.reloc`: it is the last section, so its size changes nothing before it, and it is computed
     // exactly - by the one function that writes it - once the addresses are known. A guessed size
     // here was a *lower* bound (it forgot a page header per page of data), so a large program would
@@ -603,6 +640,9 @@ impl Sizes {
             rdata: import_table_size(&program.imports),
             pdata: program.unwind.entries.len() as u32 * 12,
             xdata: program.unwind.xdata.len() as u32,
+            debug_abbrev: program.debug.abbrev.len() as u32,
+            debug_info: program.debug.info.len() as u32,
+            debug_line: program.debug.line.len() as u32,
         }
     }
 }
@@ -623,6 +663,9 @@ struct Sections {
     pdata: Where,
     xdata: Where,
     reloc: Where,
+    debug_abbrev: Where,
+    debug_info: Where,
+    debug_line: Where,
     /// Where the sections start in the file: the headers, rounded up.
     headers: u32,
 }
@@ -639,7 +682,12 @@ impl Sections {
         let rdata = place(data.address + sizes.data, sizes.rdata);
         let pdata = place(rdata.address + sizes.rdata, sizes.pdata);
         let xdata = place(pdata.address + sizes.pdata, sizes.xdata);
-        let reloc = place(xdata.address + sizes.xdata, 0);
+        // **The debug sections come before `.reloc`**, which must stay last: its size is only known once
+        // the addresses are, so anything placed after it would be laid out over its bytes.
+        let debug_abbrev = place(xdata.address + sizes.xdata, sizes.debug_abbrev);
+        let debug_info = place(debug_abbrev.address + sizes.debug_abbrev, sizes.debug_info);
+        let debug_line = place(debug_info.address + sizes.debug_info, sizes.debug_line);
+        let reloc = place(debug_line.address + sizes.debug_line, 0);
         Sections {
             text,
             data,
@@ -647,6 +695,9 @@ impl Sections {
             pdata,
             xdata,
             reloc,
+            debug_abbrev,
+            debug_info,
+            debug_line,
             headers,
         }
     }
@@ -707,25 +758,57 @@ fn end_of_sections(list: &[Section], headers: u32) -> u32 {
     })
 }
 
-/// The COFF symbol table and its string table, which is where a name longer than eight bytes lives.
+/// The file's string table, and **where each long name starts in it**: one entry per section and one per
+/// symbol, in the order those are written.
+///
+/// It has to be built before the *headers*, because a section's name field is eight bytes and
+/// `.debug_abbrev` is thirteen: the field holds `/N` and `N` has to be an offset the table will really
+/// have. The symbol table then reuses the same buffer rather than starting a second one - a second table
+/// is a second set of offsets, and the two disagree the first time somebody adds a name.
+fn string_table(
+    sections: &[Section],
+    symbols: &[Symbol],
+) -> (Vec<u8>, Vec<Option<u32>>, Vec<Option<u32>>) {
+    let mut strings: Vec<u8> = vec![0, 0, 0, 0];
+    let mut in_sections = Vec::with_capacity(sections.len());
+    for section in sections {
+        if section.name.len() > 8 {
+            in_sections.push(Some(strings.len() as u32));
+            strings.extend_from_slice(section.name.as_bytes());
+            strings.push(0);
+        } else {
+            in_sections.push(None);
+        }
+    }
+    let mut in_symbols = Vec::with_capacity(symbols.len());
+    for symbol in symbols {
+        if symbol.name.len() > 8 {
+            in_symbols.push(Some(strings.len() as u32));
+            strings.extend_from_slice(symbol.name.as_bytes());
+            strings.push(0);
+        } else {
+            in_symbols.push(None);
+        }
+    }
+    let size = strings.len() as u32;
+    strings[..4].copy_from_slice(&size.to_le_bytes());
+    (strings, in_sections, in_symbols)
+}
+
+/// The COFF symbol table, whose long names are at offsets the string table already holds.
 ///
 /// Eighteen bytes per symbol - an eight-byte name, a value, a section, a type, a storage class and an
 /// auxiliary-record count this never uses - and then a string table whose first four bytes are its own
 /// length, including themselves. A name of eight bytes or fewer is stored in the record and needs no
 /// null; anything longer puts four zero bytes in the name field and its offset in the last four. One
 /// record per symbol, which is the number the file header promises.
-fn symbol_table(symbols: &[Symbol]) -> Vec<u8> {
+fn symbol_table(symbols: &[Symbol], in_strings: &[Option<u32>], strings: &[u8]) -> Vec<u8> {
     let mut records = Vec::with_capacity(symbols.len() * 18);
-    let mut strings: Vec<u8> = vec![0, 0, 0, 0];
-    for symbol in symbols {
+    for (symbol, long) in symbols.iter().zip(in_strings) {
         let mut name = [0u8; 8];
-        if symbol.name.len() <= 8 {
-            name[..symbol.name.len()].copy_from_slice(symbol.name.as_bytes());
-        } else {
-            let offset = strings.len() as u32;
-            name[4..].copy_from_slice(&offset.to_le_bytes());
-            strings.extend_from_slice(symbol.name.as_bytes());
-            strings.push(0);
+        match long {
+            Some(offset) => name[4..].copy_from_slice(&offset.to_le_bytes()),
+            None => name[..symbol.name.len()].copy_from_slice(symbol.name.as_bytes()),
         }
         records.extend_from_slice(&name);
         records.extend_from_slice(&symbol.value.to_le_bytes());
@@ -735,9 +818,7 @@ fn symbol_table(symbols: &[Symbol]) -> Vec<u8> {
         records.push(if symbol.external { 2 } else { 3 });
         records.push(0); // no auxiliary records
     }
-    let size = strings.len() as u32;
-    strings[..4].copy_from_slice(&size.to_le_bytes());
-    records.extend_from_slice(&strings);
+    records.extend_from_slice(strings);
     records
 }
 
@@ -781,7 +862,8 @@ impl<'a> Writer<'a> {
             .find(|section| section.name == ".reloc")
             .map_or(0, |section| section.content.len() as u32);
         let symbols = self.symbols(&sections);
-        let mut bytes = self.headers(&sections, reloc_size, &symbols);
+        let (strings, in_sections, in_symbols) = string_table(&sections, &symbols);
+        let mut bytes = self.headers(&sections, reloc_size, &symbols, &in_sections);
         for section in &sections {
             bytes.resize(section.place.file as usize, 0);
             bytes.extend_from_slice(&section.content);
@@ -798,7 +880,7 @@ impl<'a> Writer<'a> {
             bytes.len() as u32,
             end_of_sections(&sections, self.sections.headers)
         );
-        bytes.extend_from_slice(&symbol_table(&symbols));
+        bytes.extend_from_slice(&symbol_table(&symbols, &in_symbols, &strings));
         bytes
     }
 
@@ -903,6 +985,24 @@ impl<'a> Writer<'a> {
                 content: self.program.unwind.xdata.clone(),
             },
             Section {
+                name: ".debug_abbrev",
+                flags: DEBUG_FLAGS,
+                place: self.sections.debug_abbrev,
+                content: self.program.debug.abbrev.clone(),
+            },
+            Section {
+                name: ".debug_info",
+                flags: DEBUG_FLAGS,
+                place: self.sections.debug_info,
+                content: self.program.debug.info.clone(),
+            },
+            Section {
+                name: ".debug_line",
+                flags: DEBUG_FLAGS,
+                place: self.sections.debug_line,
+                content: self.program.debug.line.clone(),
+            },
+            Section {
                 name: ".reloc",
                 flags: READ_ONLY_FLAGS,
                 place: self.sections.reloc,
@@ -916,7 +1016,13 @@ impl<'a> Writer<'a> {
     }
 
     /// The DOS stub, the PE signature, the COFF header, the optional header and the section table.
-    fn headers(&self, list: &[Section], reloc_size: u32, symbols: &[Symbol]) -> Vec<u8> {
+    fn headers(
+        &self,
+        list: &[Section],
+        reloc_size: u32,
+        symbols: &[Symbol],
+        in_strings: &[Option<u32>],
+    ) -> Vec<u8> {
         let sections = self.sections;
         let code = align(self.program.text.len() as u32, FILE_ALIGNMENT);
         let initialised = list
@@ -1019,9 +1125,17 @@ impl<'a> Writer<'a> {
         // loader maps, and the raw size is that rounded up to a file block. Writing the padded size
         // in both made `.pdata` 512 bytes of table where there were 24 - a file the loader accepted
         // and refused to run.
-        for section in list {
+        for (section, long) in list.iter().zip(in_strings) {
             let mut field = [0u8; 8];
-            field[..section.name.len()].copy_from_slice(section.name.as_bytes());
+            match long {
+                // `/N`: the name is at offset N in the file's string table, which is how a PE names a
+                // section longer than eight bytes - and the only way `.debug_abbrev` fits.
+                Some(offset) => {
+                    let spelled = format!("/{offset}");
+                    field[..spelled.len()].copy_from_slice(spelled.as_bytes());
+                }
+                None => field[..section.name.len()].copy_from_slice(section.name.as_bytes()),
+            }
             bytes.extend_from_slice(&field);
             bytes.extend_from_slice(&(section.content.len() as u32).to_le_bytes());
             bytes.extend_from_slice(&section.place.address.to_le_bytes());

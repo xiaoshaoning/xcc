@@ -52,21 +52,70 @@ const DW_LNS_ADVANCE_LINE: u8 = 3;
 const DW_LNS_SET_FILE: u8 = 4;
 const DW_LNE_END_SEQUENCE: u8 = 1;
 
+/// **The three sections for one image, from the spans it carries.**
+///
+/// The object writer and the linker both need this and neither should own it: the spans are the same shape in
+/// both (`(offset in .text, span)`), the file table is the same `SourceFile`s, and this is the one place that
+/// turns a byte offset into a line number - which is a fact only the file knows (`M221`).
+pub(super) fn sections_for(
+    files: &[crate::source::SourceFile],
+    lines: &[(u32, crate::diag::Span)],
+    low_pc: u32,
+    high_pc: u32,
+) -> Sections {
+    // **A file appears once in the table**, however many includes reach it: the same header is read by
+    // every unit, and `llvm-dwarfdump` warns about a duplicate name in a table that is indexed by number
+    // anyway. So the names are deduplicated and the spans are remapped onto the new numbering.
+    let mut names: Vec<String> = Vec::new();
+    let mut remap: Vec<u16> = Vec::with_capacity(files.len());
+    for file in files {
+        let name = file.name();
+        let at = match names.iter().position(|known| known == name) {
+            Some(at) => at,
+            None => {
+                names.push(name.to_owned());
+                names.len() - 1
+            }
+        };
+        remap.push(at as u16);
+    }
+    let mut rows: Vec<LineRow> = Vec::new();
+    for (offset, span) in lines {
+        // A span of no length names no line: an operation the front end made up carries `Span::at(0)`, and a
+        // row that says "somewhere, nowhere" is worse than none.
+        if span.len == 0 {
+            continue;
+        }
+        let Some(file) = files.get(usize::from(span.file)) else {
+            continue;
+        };
+        rows.push(LineRow {
+            address: *offset,
+            line: file.position(span.start).line,
+            file: remap[usize::from(span.file)],
+        });
+    }
+    rows.sort_by_key(|row| row.address);
+    let unit = files.first().map_or("", |file| file.name());
+    sections(unit, &names, &rows, low_pc, high_pc)
+}
+
 /// Build the three sections for one compilation unit.
 ///
 /// `unit_name` is the name the caller gave the translation unit and `lines` is ascending by address,
-/// with `files` indexed by [`LineRow::file`]. `text_len` bounds the unit's address range: a debugger
+/// with `files` indexed by [`LineRow::file`]. `low_pc`/`high_pc` bound the unit's address range: a debugger
 /// uses it to decide whether an address belongs to this unit at all.
 pub(super) fn sections(
     unit_name: &str,
     files: &[String],
     lines: &[LineRow],
-    text_len: u32,
+    low_pc: u32,
+    high_pc: u32,
 ) -> Sections {
     Sections {
         abbrev: abbrev(),
-        info: info(unit_name, text_len),
-        line: line_program(files, lines, text_len),
+        info: info(unit_name, low_pc, high_pc),
+        line: line_program(files, lines, high_pc),
     }
 }
 
@@ -108,13 +157,13 @@ fn abbrev() -> Vec<u8> {
 }
 
 /// The compile unit: a header, then the abbreviation code and its five values.
-fn info(unit_name: &str, text_len: u32) -> Vec<u8> {
+fn info(unit_name: &str, low_pc: u32, high_pc: u32) -> Vec<u8> {
     let mut body = Vec::new();
     varint(&mut body, 1); // the abbreviation above
     text(&mut body, unit_name);
     body.extend_from_slice(&0u32.to_le_bytes()); // `stmt_list`: offset 0 in `.debug_line`
-    body.extend_from_slice(&0u64.to_le_bytes()); // `low_pc`
-    body.extend_from_slice(&u64::from(text_len).to_le_bytes()); // `high_pc`, a length
+    body.extend_from_slice(&u64::from(low_pc).to_le_bytes()); // `low_pc`
+    body.extend_from_slice(&u64::from(high_pc - low_pc).to_le_bytes()); // `high_pc`, a length
 
     let mut bytes = Vec::new();
     // **The seven bytes of header that follow the length are inside it** (DWARF 2.2.2: the unit is the
@@ -130,7 +179,7 @@ fn info(unit_name: &str, text_len: u32) -> Vec<u8> {
 }
 
 /// The line-number program: a header naming the files, then one row per address.
-fn line_program(files: &[String], lines: &[LineRow], text_len: u32) -> Vec<u8> {
+fn line_program(files: &[String], lines: &[LineRow], end: u32) -> Vec<u8> {
     // The six header bytes, then the operand lengths of the twelve standard opcodes: minimum
     // instruction length, maximum operations per instruction (DWARF 4), default `is_stmt`, line base,
     // line range, opcode base. A reader that disagrees about the last three decodes the same program
@@ -179,9 +228,9 @@ fn line_program(files: &[String], lines: &[LineRow], text_len: u32) -> Vec<u8> {
     }
     // The sequence has to end past the last row, or a debugger looks for a line beyond it and finds
     // the one it just left.
-    if text_len > address {
+    if end > address {
         program.push(DW_LNS_ADVANCE_PC);
-        varint(&mut program, u64::from(text_len - address));
+        varint(&mut program, u64::from(end - address));
     }
     program.extend_from_slice(&[0, 1, DW_LNE_END_SEQUENCE]);
 
@@ -246,7 +295,7 @@ mod tests {
         // **The length field excludes itself** (DWARF 2.2.2), and a reader that disagrees reads the
         // padding after the unit as another unit. This asserts the arithmetic rather than the hex, and
         // then the two fields a debugger uses to place the unit in the code.
-        let sections = sections("t.c", &["t.c".to_string()], &[], 0x66);
+        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 0x66);
         let info = &sections.info;
         let length = u32::from_le_bytes([info[0], info[1], info[2], info[3]]) as usize;
         assert_eq!(
@@ -278,7 +327,7 @@ mod tests {
         // Everything below indexes into this header, and a reader that disagrees about `line_base`,
         // `line_range` or `opcode_base` decodes the same bytes into different lines - so the constants
         // are asserted, not just written.
-        let sections = sections("t.c", &["t.c".to_string()], &[], 0);
+        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 0);
         let line = &sections.line;
         let header_len = u32::from_le_bytes([line[6], line[7], line[8], line[9]]) as usize;
         assert_eq!(u16::from_le_bytes([line[4], line[5]]), 4, "DWARF version");
@@ -301,7 +350,7 @@ mod tests {
 
     #[test]
     fn an_empty_table_still_ends_its_sequence() {
-        let sections = sections("t.c", &["t.c".to_string()], &[], 16);
+        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 16);
         let line = &sections.line;
         let program = &line[line.len() - 5..];
         assert_eq!(

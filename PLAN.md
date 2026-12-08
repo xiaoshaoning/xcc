@@ -1793,8 +1793,9 @@ a compiler they did not write:
 - [x] **11.1 Line information a standard tool reads** - the object half is done (`M221`):
       `.debug_abbrev`/`.debug_info`/`.debug_line`, `llvm-dwarfdump --verify` says `No errors`, and the line
       table maps an address to file and line across headers. **What remains**: `pe.rs` does not carry the
-      sections into the linked image yet, and long section names in a PE are a different rule from the
-      object's. `back/x64/coff.rs` already writes `.xccmap`, an
+      `M222` carries them into the linked image too - `/N` long section names through the file's own string
+      table, rows moved to `.text`'s runtime address, one unit for the whole program - so this item is
+      **closed**. `back/x64/coff.rs` already writes `.xccmap`, an
       address-to-span table of delta-encoded varints - our own format, which no debugger reads, and `AUDIT`
       records the reason: the mapping had to be collected first, and it is. What is missing is a **standard**
       section: DWARF `.debug_line` with a minimal `.debug_info`/`.debug_abbrev` so `llvm-dwarfdump

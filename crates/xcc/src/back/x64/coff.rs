@@ -288,33 +288,6 @@ pub(crate) fn write_image(image: &Image, files: &[crate::source::SourceFile]) ->
     write_object(image, files)
 }
 
-/// The line table's rows: one per operation that has a span with a length, turned into the address,
-/// line and file a debugger wants.
-///
-/// **The line number is computed here** and not in `dwarf`, because a span is a byte offset and only
-/// the file knows where its lines begin. `.xccmap` keeps the offsets, which is what a format of our own
-/// can afford; DWARF wants the number, so the conversion happens once, at the boundary.
-fn debug_rows(image: &Image, files: &[crate::source::SourceFile]) -> Vec<dwarf::LineRow> {
-    let mut rows: Vec<dwarf::LineRow> = Vec::new();
-    for (offset, span) in &image.lines {
-        // A span of no length names no line: an operation the front end made up carries `Span::at(0)`,
-        // and a row that says "somewhere, nowhere" is worse than no row.
-        if span.len == 0 {
-            continue;
-        }
-        let Some(file) = files.get(usize::from(span.file)) else {
-            continue;
-        };
-        let line = file.position(span.start).line;
-        rows.push(dwarf::LineRow {
-            address: *offset,
-            line,
-            file: span.file,
-        });
-    }
-    rows
-}
-
 /// `value` in base 128, low group first, the high bit set on every group but the last: one byte for
 /// anything under 128, which is what a delta between two operations is.
 fn varint(out: &mut Vec<u8>, value: u32) {
@@ -519,10 +492,8 @@ fn write_object(image: &Image, files: &[crate::source::SourceFile]) -> Vec<u8> {
     // form `llvm-dwarfdump` and `gdb` read (`M11.1`). Three sections, because DWARF divides them by
     // what a tool asks for: the abbreviations a unit uses, the unit itself, and its line program.
     if !image.lines.is_empty() && !files.is_empty() {
-        let names: Vec<String> = files.iter().map(|file| file.name().to_owned()).collect();
-        let rows = debug_rows(image, files);
-        let unit = files.first().map_or("", |file| file.name());
-        let sections_out = dwarf::sections(unit, &names, &rows, image.text.len() as u32);
+        let length = image.text.len() as u32;
+        let sections_out = dwarf::sections_for(files, &image.lines, 0, length);
         for (name, bytes) in [
             (".debug_abbrev", sections_out.abbrev),
             (".debug_info", sections_out.info),

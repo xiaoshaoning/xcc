@@ -458,7 +458,7 @@ impl Compile {
             })
             .collect();
 
-        match crate::back::x64::pe::link(&images, "mainCRTStartup", &imports) {
+        match crate::back::x64::pe::link(&images, "mainCRTStartup", &imports, &files) {
             Ok(linked) => Ok(Artifact::new(
                 linked.bytes,
                 linked.lines,
