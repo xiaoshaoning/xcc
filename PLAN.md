@@ -1902,7 +1902,14 @@ a compiler they did not write:
 
       A list of one entry whose range is the function's own code, in a correctly named and sized section, addressed
       by an offset of zero. That is DWARF 4's format as far as this project can check it, and the reader still
-      reports `[0x12, 0x5014)` - numbers that are in no section of the file. So the next experiment is not another
+      reports `[0x12, 0x5014)` - numbers that appear **nowhere in the file**, which was checked rather than
+      assumed: neither value occurs as a 32-bit or a 64-bit little-endian quantity in any of its 1 278 bytes, so
+      the reader is not reading a real part of this object at all.
+
+      **One discriminator was tested and eliminated**: a location list's addresses could have needed relocations
+      the way a `.debug_line`'s sometimes do. Both sections carry **none** in this object (`.debug_line` three
+      times elsewhere, `.debug_loc` zero), and the reader accepts the line table and rejects the list - so the
+      difference is not relocation. So the next experiment is not another
       reading of our bytes; it is a **constructed control**: the smallest possible object with one CU, one
       subprogram and one list, written by hand as bytes, to find out whether the reader accepts the format at all
       or wants something else for a COFF/PE (a `DW_AT_loclists_base`, or `.debug_loclists`) - and the answer to
