@@ -1160,6 +1160,71 @@ fn the_corpus_is_within_the_code_size_that_was_measured() {
     );
 }
 
+#[test]
+fn a_local_whose_address_escapes_is_described_for_a_debugger() {
+    // **The gate the gdb transcript in `AUDIT` is not**: a transcript proves the feature worked once, by hand.
+    // This notices when it stops - a local that quietly disappears from the debug information because a filter
+    // grew, or because the frame-resident half stopped being emitted at all (`M227`).
+    let options = Options {
+        opt_level: 2,
+        ..Options::default()
+    };
+    let source = "int f(void) { int x = 1; int *p = &x; *p = 2; return x; }\n";
+    let artifact = Compile::new(options)
+        .compile("t.c", source)
+        .expect("the program compiles");
+    let info = section(artifact.bytes(), ".debug_info").expect("the object has .debug_info");
+    assert!(
+        info.windows(2).any(|window| window == b"f\0"),
+        "the function has a DIE"
+    );
+    assert!(
+        info.windows(2).any(|window| window == b"x\0"),
+        "the local whose address escapes has a DIE"
+    );
+    assert!(
+        info.contains(&0x91),
+        "and a `DW_OP_fbreg` location, which is the frame-relative one"
+    );
+}
+
+/// The bytes of a named section, read from a COFF object's section table.
+fn section(object: &[u8], wanted: &str) -> Option<Vec<u8>> {
+    let headers = usize::from(u16::from_le_bytes(object.get(2..4)?.try_into().ok()?));
+    let optional = usize::from(u16::from_le_bytes(object.get(16..18)?.try_into().ok()?));
+    let symbols = u32::from_le_bytes(object.get(8..12)?.try_into().ok()?) as usize;
+    let count = u32::from_le_bytes(object.get(12..16)?.try_into().ok()?) as usize;
+    // The string table **follows the symbol records**, eighteen bytes each - it is not at the table's own offset.
+    let strings = symbols + 18 * count;
+    let mut at = 20 + optional;
+    for _ in 0..headers {
+        let name = object.get(at..at + 8)?;
+        // A name longer than eight bytes is `/N`, an offset into the string table that follows the symbols.
+        let spelled = if name.first() == Some(&b'/') {
+            let offset: usize = std::str::from_utf8(&name[1..])
+                .ok()?
+                .trim_end_matches('\0')
+                .parse()
+                .ok()?;
+            let start = strings + offset;
+            let end = start + object.get(start..)?.iter().position(|byte| *byte == 0)?;
+            std::str::from_utf8(object.get(start..end)?)
+                .ok()?
+                .to_owned()
+        } else {
+            let end = at + name.iter().position(|byte| *byte == 0).unwrap_or(8);
+            std::str::from_utf8(object.get(at..end)?).ok()?.to_owned()
+        };
+        if spelled == wanted {
+            let size = u32::from_le_bytes(object.get(at + 16..at + 20)?.try_into().ok()?) as usize;
+            let start = u32::from_le_bytes(object.get(at + 20..at + 24)?.try_into().ok()?) as usize;
+            return Some(object.get(start..start + size)?.to_vec());
+        }
+        at += 40;
+    }
+    None
+}
+
 /// The `.text` a COFF object carries, read from its section table.
 fn text_bytes(object: &[u8]) -> Option<usize> {
     let sections = usize::from(u16::from_le_bytes(object.get(2..4)?.try_into().ok()?));
