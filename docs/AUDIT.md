@@ -786,6 +786,49 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M219 - 2026-12-01 - the oracle was comparing runtimes, and three surfaces opened
+
+`M218` generated integer programs only, and wrote down where it could not see: `long long`, floating point,
+varargs. Those are three surfaces, so they are three runs, each a whole program rather than a variant - the
+declarations, the statements and the `printf` all differ, which is every part of a program.
+
+| axis | 400 programs, seed 90210 |
+|---|---|
+| `long long`, mixed with `int` | agrees at levels 0, 1 and 2 |
+| `float`/`double`, bit patterns | agrees at levels 0, 1 and 2 |
+| varargs, `int` and `double` mixed | agrees at **level 2 only** - the two named Cranelift gaps |
+
+**Two mismatches appeared first, and neither was a compiler bug.** Both were the ninth digit of a `%.9g`:
+`4810.64063` against `4810.64062`. The literal is `4810.640625` - an exact decimal tie at nine digits - and
+the two executables print it differently because they reach **different C runtimes**: `xcc --run` runs in the
+Rust host, whose `printf` is `ucrtbase`'s, while the `clang -O0` executable imports the `api-ms-win-crt` API
+sets. The values are bit-identical on both sides (`40b2caa400000000`, dumped through a union), so the ABI is
+right and the formatter is the difference.
+
+**That is the oracle's defect, not the compiler's**: an oracle must not include a component that differs for a
+reason the oracle is not testing. The float axis now prints values as `%016llx` bit patterns through a union,
+so nothing rounds anything, and the two mismatches disappear. A side effect worth having: with no `double` in
+a variadic call there is nothing for the Cranelift back end to refuse, so the float axis now also compares
+levels 0 and 1 - the axis got *stronger* by measuring less.
+
+**And the refusal rule was throwing away the new surfaces.** The first version counted a program as "refused"
+when *any* level refused, so the float and varargs axes - which refuse at 0 and 1 in every program, because
+`printf` with a `double` and `va_arg` are the documented gaps - compared **nothing at all** and reported
+`0 agreed` twelve times out of twelve without a word. Now: every level that compiled must agree, and a refusal
+at **level 2** is a failure rather than a skip, because level 2 is this project's own back end and claims the
+language. The report says how many programs were compared at level 2 only, so the coverage cannot be mistaken
+for the whole.
+
+**Programs also generate the two things the generator itself got wrong**: `str.format` over C source needs every
+brace doubled, and one brace that was not printed `KeyError: '\n    static unsigned calls;'` - so the two new
+templates are filled by name (`@V0@`, `@BODY@`) and the self-test asserts no program contains `{{` or `}}`.
+The self-test also pins each surface: a `long long` program must contain `unsigned long long`, a float program
+`%016llx` and `dump(`, a varargs program `va_arg(ap, int)` **and** `va_arg(ap, double)` - a program that
+silently stopped exercising its axis would otherwise agree with itself forever.
+
+**600 programs over two seeds, 600 agreed.** No compiler bug found, which is the result: the surfaces the
+generator could not reach are now reached, and what it took to reach them was two defects in the tool.
+
 ### M218 - 2026-12-01 - three hundred programs nobody chose
 
 The corpus is 447 programs written by hand, so it can only contain bugs somebody thought of. `M208` - two

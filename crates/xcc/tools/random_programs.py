@@ -43,17 +43,188 @@ COMPILER = next(
 PRINT = 'printf("%u %u %d\\n", sum, calls, signed_total);'
 
 
+# **The three surfaces the generator could not reach**, one per run so a mismatch names its cause. Each is
+# a whole program rather than a variant of the integer one: the constructs differ in their declarations,
+# their statements and their `printf`, which is every part of the program, and a shared skeleton would be
+# three special cases inside one mechanism.
+AXES = ["int", "long long", "float", "varargs"]
+
+
 class Program:
     """One random program, as text, built from constructs this back end claims to support."""
 
-    def __init__(self, rng):
+    def __init__(self, rng, axis="int"):
         self.rng = rng
+        self.axis = axis
+        if axis != "int":
+            self._whole = getattr(self, "program_" + axis.replace(" ", "_"))()
+            return
         # Two `static` locals of one name (M208), a struct, an array, and a helper that uses them.
         self.helper = self.helper_source()
         self.main = self.main_source()
 
     def text(self):
+        if self.axis != "int":
+            return self._whole
         return "#include <stdio.h>\n\n{0}\n{1}".format(self.helper, self.main)
+
+    def program_long_long(self):
+        """**`long long`**, mixed with `int`, because `(long long)some_int` is a sign extension and the
+        canonical form is what makes it free - a place where a wrong answer is silent (`M214`)."""
+        rng = self.rng
+        body = []
+        for _ in range(rng.randrange(5, 9)):
+            which = rng.randrange(0, 6)
+            mask = "0xFFFFFFFFFFFFull"
+            if which == 0:
+                body.append("v0 = (v0 + {0}ull) & {1};".format(rng.randrange(0, 1 << 20), mask))
+            elif which == 1:
+                body.append("v1 = (v1 ^ (v0 << {0})) & {1};".format(rng.randrange(1, 9), mask))
+            elif which == 2:
+                body.append("v2 = (v2 * {0}ull + v1) & {1};".format(rng.randrange(1, 9), mask))
+            elif which == 3:
+                # A signed `int` into a 64-bit accumulator: a sign extension, then zero-extended again.
+                body.append("v1 = (v1 + (unsigned long long)(int)(v0 & 0xFFu)) & {0};".format(mask))
+            elif which == 4:
+                body.append("v2 = (v2 - (unsigned long long)(int)(v1 & 0xFFFFul)) & {0};".format(mask))
+            else:
+                body.append("for (j0 = 0; j0 < 3u; j0++) v0 = (v0 + j0 * 0x10001ull) & {0};".format(mask))
+        joined = "\n    ".join(body)
+        # **A template with named holes, not `str.format`**: every C brace would have to be doubled, and
+        # one that was missed is what `KeyError: '\n    static unsigned calls;'` means (`M219`).
+        template = (
+            "#include <stdio.h>\n"
+            "\n"
+            "static unsigned calls;\n"
+            "\n"
+            "static unsigned long long mix(unsigned long long x)\n"
+            "{\n"
+            "    static unsigned calls;\n"
+            "    calls++;\n"
+            "    return (x * 3ull + calls) & 0xFFFFFFFFFFFFull;\n"
+            "}\n"
+            "\n"
+            "int main(void)\n"
+            "{\n"
+            "    unsigned long long v0 = @V0@ull, v1 = @V1@ull, v2 = @V2@ull, sum;\n"
+            "    unsigned j0;\n"
+            "    @BODY@\n"
+            "    v0 = mix(v0);\n"
+            "    sum = (v0 + v1 + v2) & 0xFFFFFFFFFFFFull;\n"
+            '    printf("%llu %llu %u\\n", sum, v0 >> 8, calls);\n'
+            "    return (int)(sum % 11ull);\n"
+            "}\n"
+        )
+        return (template
+                .replace("@V0@", str(rng.randrange(0, 1 << 20)))
+                .replace("@V1@", str(rng.randrange(0, 1 << 20)))
+                .replace("@V2@", str(rng.randrange(0, 1 << 20)))
+                .replace("@BODY@", joined))
+
+    def program_float(self):
+        """**Floating point**, compared as **bit patterns**.
+
+        The first version printed `%.9g` and compared the text, and it found two "mismatches" that were
+        not the compiler's: `4810.640625` is an exact decimal tie at nine digits, and the two executables
+        print `4810.64063` and `4810.64062` because they reach **different C runtimes** - this one through
+        the Rust host's `ucrtbase`, and the clang executable through the `api-ms-win-crt` API sets. The
+        bits were identical on both sides (`40b2caa400000000`).
+
+        An oracle must not include a component that differs for a reason the oracle is not testing, so the
+        values are dumped as `%llx` through a union and nothing rounds anything (`M219`)."""
+        rng = self.rng
+        body = []
+        for _ in range(rng.randrange(5, 9)):
+            which = rng.randrange(0, 6)
+            if which == 0:
+                body.append("d0 = (d0 + d1) * {0}.5;".format(rng.randrange(1, 5)))
+            elif which == 1:
+                body.append("d1 = (d1 - d2) / {0}.0;".format(rng.randrange(1, 9)))
+            elif which == 2:
+                body.append("d2 = (d2 * {0}.5) + {1}.25;".format(rng.randrange(1, 4),
+                                                               rng.randrange(0, 8)))
+            elif which == 3:
+                # Keep the exponent range bounded without leaving the exactly-representable values.
+                body.append("d0 = (double)((int)(d0 * 256.0) & 0xFFFF) / 256.0;")
+            elif which == 4:
+                body.append("f0 = (float)(d0 * 0.5); d1 = (double)f0;")
+            else:
+                body.append("if (d0 < d1) { d2 = d2 + 0.25; } else { d2 = d2 - 0.5; }")
+        joined = "\n    ".join(body)
+        template = (
+            "#include <stdio.h>\n"
+            "\n"
+            "union bits { double d; unsigned long long b; };\n"
+            "\n"
+            "static unsigned long long dump(double x)\n"
+            "{\n"
+            "    union bits v;\n"
+            "    v.d = x;\n"
+            "    return v.b;\n"
+            "}\n"
+            "\n"
+            "static double halve(double x) { return x / 2.0; }\n"
+            "\n"
+            "int main(void)\n"
+            "{\n"
+            "    double d0 = @D0@.5, d1 = @D1@.25, d2 = @D2@.0, sum;\n"
+            "    float f0 = 0.5f;\n"
+            "    @BODY@\n"
+            "    d0 = halve(d0);\n"
+            "    sum = d0 + d1 + d2 + (double)f0;\n"
+            '    printf("%016llx %016llx %016llx\\n", dump(sum), dump(d2), dump((double)f0));\n'
+            "    return (int)(sum) % 11;\n"
+            "}\n"
+        )
+        return (template
+                .replace("@D0@", str(rng.randrange(0, 64)))
+                .replace("@D1@", str(rng.randrange(0, 64)))
+                .replace("@D2@", str(rng.randrange(0, 64)))
+                .replace("@BODY@", joined))
+
+    def program_varargs(self):
+        """**Varargs**, with `int` and `double` mixed in one argument list: the ABI both as caller and as
+        callee, and a call where a register and a stack slot are chosen by the *class* of each argument."""
+        rng = self.rng
+        args = []
+        for index in range(rng.randrange(1, 5)):
+            if index % 2 == 0:
+                args.append("{0}".format(rng.randrange(0, 64)))
+            else:
+                args.append("{0}.5".format(rng.randrange(0, 32)))
+        call = ", ".join([str(len(args))] + args)
+        body = (
+            "    s0 = pick({0});\n"
+            "    s1 = pick(2, {1}, {2}.5);\n"
+        ).format(call, rng.randrange(0, 32), rng.randrange(0, 64))
+        return (
+            "#include <stdio.h>\n"
+            "#include <stdarg.h>\n"
+            "\n"
+            "/* Even positions are `int`, odd ones `double`: the caller and the callee agree, and the ABI\n"
+            "   has to put each class where the other expects it. */\n"
+            "static unsigned pick(unsigned count, ...)\n"
+            "{{\n"
+            "    va_list ap;\n"
+            "    unsigned sum = count, i;\n"
+            "    va_start(ap, count);\n"
+            "    for (i = 0; i < count; i++) {{\n"
+            "        if (i % 2u == 0u) sum += (unsigned)va_arg(ap, int);\n"
+            "        else sum += (unsigned)(va_arg(ap, double) * 2.0);\n"
+            "    }}\n"
+            "    va_end(ap);\n"
+            "    return sum & 0xFFFFu;\n"
+            "}}\n"
+            "\n"
+            "int main(void)\n"
+            "{{\n"
+            "    unsigned s0 = 0, s1 = 0, sum;\n"
+            "{0}"
+            "    sum = (s0 + s1) & 0xFFFFu;\n"
+            '    printf("%u %u\\n", sum, s0);\n'
+            "    return (int)(sum % 11u);\n"
+            "}}\n"
+        ).format(body)
 
     def helper_source(self):
         rng = self.rng
@@ -218,6 +389,17 @@ def self_test():
         assert "for (j0 = 0; j0 <" in program, "the array fill lost its counter"
         nested = nested or "for (j1 = 0; j1 <" in program
     assert nested, "twenty programs produced no nested loop, so the counter rule is untested"
+    surfaces = {
+        "long long": ["unsigned long long", "printf(\"%llu", "ull)"],
+        "float": ["double", "%016llx", "float f0", "dump("],
+        "varargs": ["va_arg(ap, int)", "va_arg(ap, double)", "va_start"],
+    }
+    for axis, markers in surfaces.items():
+        for seed in range(10):
+            program = Program(random.Random(seed), axis).text()
+            for marker in markers:
+                assert marker in program, "{0} program is missing {1!r}".format(axis, marker)
+            assert "{{" not in program and "}}" not in program, "a brace was left doubled"
     # A refusal is a diagnostic; a crash is not. Both directions, because only one of them is a defect.
     assert run_ours(os.devnull, 2) is None, "a missing input file is a refusal"
     print("self-test ok")
@@ -231,6 +413,8 @@ def main():
                         help="write every disagreement to random_mismatch_<seed>.c")
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--self-test", action="store_true", help="check the tool's own judgement")
+    parser.add_argument("--axis", default="int", choices=AXES + ["all"],
+                        help="which surface to generate (default int; all runs each in turn)")
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -238,26 +422,37 @@ def main():
 
     if COMPILER is None:
         sys.exit("build the compiler first: cargo build --release -p xcc-cli")
+    axes = AXES if args.axis == "all" else [args.axis]
     seed = args.seed if args.seed is not None else random.randrange(1 << 30)
     if not args.quiet:
         print("seed {0}, compiler {1}".format(seed, COMPILER))
     rng = random.Random(seed)
     work = tempfile.mkdtemp(prefix="random-programs-")
     source = os.path.join(work, "program.c")
-    agreed = refused = mismatched = 0
+    agreed = refused = mismatched = low_refusals = 0
     for index in range(args.count):
-        program = Program(rng)
+        program = Program(rng, axes[index % len(axes)])
         with open(source, "w", newline="\n") as handle:
             handle.write(program.text())
-        ours = [run_ours(source, level) for level in (0, 1, 2)]
-        if any(result is None for result in ours):
-            refused += 1
-            continue
+        # **A refusal below level 2 is not a reason to compare nothing.** Levels 0 and 1 are the Cranelift
+        # back end, which documents gaps (`va_arg`, a `double` in a variadic call) - so the float and varargs
+        # axes refuse at 0 and 1 in *every* program, and the first version counted all of them as "refused"
+        # and compared nothing at all. What has to agree is **every level that compiled**, and level 2 is
+        # our own back end: a program clang accepts and level 2 refuses is a failure, not a skip.
+        ours = [(level, run_ours(source, level)) for level in (0, 1, 2)]
+        compiled = [(level, result) for level, result in ours if result is not None]
+        declined = [level for level, result in ours if result is None]
         theirs = run_clang(source, work)
         if theirs is None:
-            refused += 1
+            refused += 1  # clang declines it too: the program is not one either compiler claims
             continue
-        if all(result == ours[0] for result in ours) and theirs == ours[0]:
+        if ours[2][1] is None:
+            mismatched += 1
+            print("MISMATCH seed {0} program {1}: level 2 refused a program clang accepts".format(
+                seed, index))
+            continue
+        low_refusals += 1 if declined and 0 in declined else 0
+        if all(result == theirs for _, result in compiled):
             agreed += 1
             continue
         mismatched += 1
@@ -270,8 +465,9 @@ def main():
         print("  xcc 0/1/2 {0}".format(ours))
         print("  clang -O0 {0}".format(theirs))
     if not args.quiet:
-        print("{0} agreed, {1} refused, {2} mismatched of {3} generated".format(
-            agreed, refused, mismatched, args.count))
+        print("{0} agreed, {1} refused by both, {2} mismatched of {3} generated "
+              "(axes: {4}; {5} compared at level 2 only)".format(
+                  agreed, refused, mismatched, args.count, ", ".join(axes), low_refusals))
     sys.exit(1 if mismatched else 0)
 
 
