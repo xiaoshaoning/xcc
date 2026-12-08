@@ -89,7 +89,7 @@ def debug_sections():
         # **The list's offset inside the section**, not an index into an offset table and not an offset from
         # `DW_AT_loclists_base`: the reader that refused this at kind `1c` - our own length field - was reading at
         # zero, which says it wants the absolute offset here.
-        + die(3, text("x"), struct.pack("<I", base))
+        + die(3, text("x"), struct.pack("<I", 0))
         + b"\x00"  # end of the function's children
         + b"\x00"  # end of the unit's children
     )
@@ -136,7 +136,7 @@ def loclists_sections():
     body = (
         die(1, text("t.c"), struct.pack("<Q", 0), struct.pack("<Q", 6), struct.pack("<I", base))
         + die(2, text("f"), struct.pack("<Q", 0), struct.pack("<Q", 6))
-        + die(3, text("x"), struct.pack("<I", 0))
+        + die(3, text("x"), struct.pack("<I", base))
         + b"\x00" + b"\x00"
     )
     # **A version-5 unit header is not a version-4 one**: the unit *type* comes before the address size, which is
