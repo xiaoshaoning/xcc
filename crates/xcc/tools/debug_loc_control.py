@@ -8,8 +8,13 @@ that point there is nothing left to learn from re-reading our bytes: what is nee
 content is one compile unit, one subprogram and one list, so that "the reader rejects this" and "the reader rejects
 what we write" become different answers.
 
-    python3 crates/xcc/tools/debug_loc_control.py           # write and check
-    python3 crates/xcc/tools/debug_loc_control.py --keep    # leave the object on disk
+    python3 crates/xcc/tools/debug_loc_control.py             # DWARF 4, .debug_loc
+    python3 crates/xcc/tools/debug_loc_control.py --loclists  # DWARF 5, .debug_loclists
+    python3 crates/xcc/tools/debug_loc_control.py --keep      # leave the object on disk
+
+`--loclists` asks the second half of the question: if this machine's readers do not implement DWARF 4's
+`.debug_loc` in COFF, do they implement DWARF 5's `.debug_loclists`? The answer decides whether register-resident
+locals are worth emitting at all here - and the two modes are one flag apart, which is the point of a control.
 
 Exit status is 0 when the reader accepts the control, 1 when it refuses it - which is the answer, not a failure.
 """
@@ -27,6 +32,10 @@ DW_TAG_COMPILE_UNIT = 0x11
 DW_TAG_SUBPROGRAM = 0x2E
 DW_TAG_VARIABLE = 0x34
 AT_NAME, AT_LOW_PC, AT_HIGH_PC, AT_LOCATION = 0x03, 0x11, 0x12, 0x02
+AT_LOCLISTS_BASE = 0x8C
+DW_UT_COMPILE = 0x01
+DW_LLE_START_END = 0x05
+DW_LLE_END_OF_LIST = 0x00
 FORM_STRING, FORM_ADDR, FORM_DATA8, FORM_SEC_OFFSET = 0x08, 0x01, 0x07, 0x17
 DW_OP_REG0 = 0x50
 
@@ -77,7 +86,10 @@ def debug_sections():
     body = (
         die(1, text("t.c"), struct.pack("<Q", 0), struct.pack("<Q", 6))
         + die(2, text("f"), struct.pack("<Q", 0), struct.pack("<Q", 6))
-        + die(3, text("x"), struct.pack("<I", 0))
+        # **The list's offset inside the section**, not an index into an offset table and not an offset from
+        # `DW_AT_loclists_base`: the reader that refused this at kind `1c` - our own length field - was reading at
+        # zero, which says it wants the absolute offset here.
+        + die(3, text("x"), struct.pack("<I", base))
         + b"\x00"  # end of the function's children
         + b"\x00"  # end of the unit's children
     )
@@ -92,6 +104,46 @@ def debug_sections():
         + struct.pack("<Q", 0)
     )
     return [(b".debug_abbrev", abbrev), (b".debug_info", info), (b".debug_loc", loc)]
+
+
+def loclists_sections():
+    """The same control in DWARF 5: version 5, `.debug_loclists`, and `DW_AT_loclists_base`.
+
+    The shape DWARF 5 asks for: a header (length, version, address size, segment size, offset-entry count), then
+    one entry per list - here `DW_LLE_start_end` with the same `[0, 6)` and the same register - terminated by
+    `DW_LLE_end_of_list`. The unit names the section's start with `DW_AT_loclists_base`, and a variable's
+    `DW_AT_location` is an offset from it.
+    """
+    abbrev = (
+        abbreviation(1, DW_TAG_COMPILE_UNIT, True, [(AT_NAME, FORM_STRING), (AT_LOW_PC, FORM_ADDR),
+                                                    (AT_HIGH_PC, FORM_DATA8), (AT_LOCLISTS_BASE, FORM_SEC_OFFSET)])
+        + abbreviation(2, DW_TAG_SUBPROGRAM, True, [(AT_NAME, FORM_STRING), (AT_LOW_PC, FORM_ADDR),
+                                                    (AT_HIGH_PC, FORM_DATA8)])
+        + abbreviation(3, DW_TAG_VARIABLE, False, [(AT_NAME, FORM_STRING), (AT_LOCATION, FORM_SEC_OFFSET)])
+        + b"\x00"
+    )
+    while len(abbrev) % 4:
+        abbrev += b"\x00"
+
+    # The list, at offset 12 in `.debug_loclists` (after the header, with no offset table).
+    expression = bytes([2, DW_OP_REG0])
+    entry = bytes([DW_LLE_START_END]) + struct.pack("<Q", 0) + struct.pack("<Q", 6) + expression
+    list_bytes = entry + bytes([DW_LLE_END_OF_LIST])
+    header = struct.pack("<H", 5) + bytes([8, 0]) + struct.pack("<I", 0)
+    loclists = struct.pack("<I", len(header) + len(list_bytes)) + header + list_bytes
+    base = 12  # the first list's offset: four bytes of length and eight of header
+
+    body = (
+        die(1, text("t.c"), struct.pack("<Q", 0), struct.pack("<Q", 6), struct.pack("<I", base))
+        + die(2, text("f"), struct.pack("<Q", 0), struct.pack("<Q", 6))
+        + die(3, text("x"), struct.pack("<I", 0))
+        + b"\x00" + b"\x00"
+    )
+    # **A version-5 unit header is not a version-4 one**: the unit *type* comes before the address size, which is
+    # why the first version of this was rejected with "the unit type encoding is not valid".
+    header = struct.pack("<H", 5) + bytes([DW_UT_COMPILE, 8]) + struct.pack("<I", 0)
+    info = struct.pack("<I", len(body) + len(header)) + header + body
+    return [(b".debug_abbrev", abbrev), (b".debug_info", info), (b".debug_loclists", loclists)]
 
 
 def coff(sections):
@@ -145,12 +197,17 @@ def coff(sections):
 
 def main():
     keep = "--keep" in sys.argv
+    loclists = "--loclists" in sys.argv
     path = os.path.join(tempfile.gettempdir(), "debug_loc_control.obj")
     with open(path, "wb") as handle:
-        handle.write(coff(debug_sections()))
+        handle.write(coff(loclists_sections() if loclists else debug_sections()))
     try:
         checked = subprocess.run(["llvm-dwarfdump", "--verify", path], capture_output=True, text=True)
-        listing = subprocess.run(["llvm-dwarfdump", "--debug-loc", path], capture_output=True, text=True)
+        listing = subprocess.run(
+        ["llvm-dwarfdump", "--debug-loclists" if loclists else "--debug-loc", path],
+        capture_output=True,
+        text=True,
+    )
     except FileNotFoundError:
         sys.exit("llvm-dwarfdump is not on PATH, and this control has nothing to say without a reader")
     print(checked.stdout.strip())
