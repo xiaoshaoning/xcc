@@ -30,12 +30,6 @@ pub(crate) mod lower;
 pub(crate) mod pe;
 pub(crate) mod regalloc;
 
-/// `DW_ATE_*`: how a debugger should read a scalar's bytes. The four this compiler's C types can mean.
-const DW_ATE_ADDRESS: u8 = 0x01;
-const DW_ATE_FLOAT: u8 = 0x04;
-const DW_ATE_SIGNED: u8 = 0x05;
-const DW_ATE_UNSIGNED: u8 = 0x07;
-
 use crate::cir::BinOp;
 use crate::cir::CmpOp;
 use crate::cir::Segment;
@@ -734,20 +728,8 @@ fn described_globals(
         .filter_map(|global| {
             // A type of unknown size is incomplete, and an object cannot be of one: nothing to describe.
             module.types.size_of(global.ty)?;
-            let (encoding, size) = match module.types.kind(global.ty) {
-                crate::types::Type::Int { signed, bits } => (
-                    if *signed {
-                        DW_ATE_SIGNED
-                    } else {
-                        DW_ATE_UNSIGNED
-                    },
-                    bits / 8,
-                ),
-                crate::types::Type::Bool => (DW_ATE_UNSIGNED, 1),
-                crate::types::Type::Pointer(_) => (DW_ATE_ADDRESS, 8),
-                crate::types::Type::Float { bits } => (DW_ATE_FLOAT, bits / 8),
-                _ => return None,
-            };
+            // **The same answer the locals get**: one place decides what `int` means to a debugger.
+            let (encoding, size) = dwarf::encoding_of(&module.types, global.ty)?;
             Some(dwarf::GlobalVariable {
                 name: global.name.clone(),
                 type_label: module.types.describe_with(global.ty, names),

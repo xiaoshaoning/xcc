@@ -567,7 +567,7 @@ fn write_object(image: &Image, files: &[crate::source::SourceFile]) -> Vec<u8> {
             .iter()
             .map(|(offset, span)| (u64::from(*offset), *span))
             .collect();
-        let sections_out = dwarf::sections_for(files, &lines, 0, length, &globals);
+        let sections_out = dwarf::sections_for(files, &lines, 0, length, &globals, &[]);
         for (name, bytes) in [
             (".debug_abbrev", sections_out.abbrev),
             (".debug_info", sections_out.info),

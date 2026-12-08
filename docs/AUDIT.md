@@ -786,6 +786,39 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M226 - 2026-12-01 - the subprogram shape, and a frame base that cannot disagree with the code
+
+Steps 1 and 2 of `11.4b`, done with exact-match edits and a build after each, because two earlier attempts were
+lost to scripts that computed a slice and wrote it unconditionally - one wrote nothing where it should have, one
+wrote an empty file. The commit before this one recorded the loss rather than hiding it; this one is the work
+redone the slow way.
+
+**The decision worth recording is the frame base.** A local's location could be `DW_OP_fbreg` from the *canonical
+frame address*, computed through the unwinder's rules. It is instead `rsp` - `DW_OP_breg7(0)` - because the
+encoder **already** addresses every local as `[rsp + body_base + offset]` (`Op::LoadLocal`). Declaring the base as
+`rsp` makes a debug location the same arithmetic the code uses: no second rule about where the frame begins that
+could drift from the first, no CFA to compute, no unwinding chain to trust. The one case where the base stops
+being constant is a function that moves `rsp` - a VLA, an `alloca` - and that function will be **skipped** rather
+than described wrongly.
+
+In, and compiling:
+
+- `DW_TAG_SUBPROGRAM` (abbreviation code 4) with `low_pc`, `high_pc`, `DW_AT_frame_base`, and
+  `FunctionDebug`/`LocalVariable` as the model.
+- `info()` emits functions as the unit's children, each with its locals inside it: `DW_OP_fbreg` plus a signed
+  LEB128 offset, against a type table **shared** by globals and locals.
+- `dwarf::encoding_of` - one answer for "what does this C type mean to a debugger", used by the globals describer
+  and later by the lowering. The mapping had started in two places, and a table like that drifts one entry at a
+  time.
+
+**Out, and in order**: the interner in the lowering (so a `Symbol` becomes a name); `frame_offset = body_base +
+slot_offset` in `coff::assemble`, where `body_base` is the allocator's answer, with the `dynamic_stack` skip; the
+addresses in both writers; then the gate - `gdb -ex "print x"` on a local whose address escapes.
+
+Both writers pass an empty function list until the third of those lands, which is why nothing above changes what
+a debugger sees: 235 unit tests, `8 41`, `No errors` on object and image, `print counter` = `7`, `ptype counter`
+= `int`. fmt and clippy clean with and without `--features allocation-count`.
+
 ### M225 - 2026-12-01 - how many locals a debugger could show, measured before building the machinery
 
 `11.4b` is "print a local", and the obvious first slice is a frame-relative location for every local that stayed

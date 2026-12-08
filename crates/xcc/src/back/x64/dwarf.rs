@@ -37,6 +37,7 @@ pub(super) struct Sections {
 
 const DW_TAG_COMPILE_UNIT: u64 = 0x11;
 const DW_TAG_BASE_TYPE: u64 = 0x24;
+const DW_TAG_SUBPROGRAM: u64 = 0x2e;
 const DW_TAG_VARIABLE: u64 = 0x34;
 /// `DW_AT_name`, `DW_AT_stmt_list`, `DW_AT_low_pc`, `DW_AT_high_pc`, `DW_AT_location`, `DW_AT_type`,
 /// `DW_AT_encoding`, `DW_AT_byte_size`, `DW_AT_external`.
@@ -49,6 +50,7 @@ const AT_TYPE: u64 = 0x49;
 const AT_ENCODING: u64 = 0x3e;
 const AT_BYTE_SIZE: u64 = 0x0b;
 const AT_EXTERNAL: u64 = 0x3f;
+const AT_FRAME_BASE: u64 = 0x40;
 /// `DW_FORM_string`, `DW_FORM_data8`, `DW_FORM_addr`, `DW_FORM_sec_offset`, `DW_FORM_exprloc`,
 /// `DW_FORM_ref4`, `DW_FORM_data1`, `DW_FORM_flag_present`.
 const FORM_STRING: u64 = 0x08;
@@ -63,6 +65,68 @@ const FORM_FLAG_PRESENT: u64 = 0x19;
 /// `DW_OP_addr`: an operation whose operand is the object's address, which is how a global that lives in
 /// `.data` is described for its whole life - no location list, no approximation (`M11.4a`).
 const DW_OP_ADDR: u8 = 0x03;
+/// `DW_OP_fbreg`: a signed offset from the frame base - how a local that stayed in the frame is described, for
+/// its whole life, exactly (`M11.4b`).
+const DW_OP_FBREG: u8 = 0x91;
+/// `DW_OP_breg7`: `rsp` plus a signed operand, always zero here. **The frame base is `rsp` because that is what
+/// the encoder addresses locals from** - `Op::LoadLocal` is `[rsp + body_base + offset]` - so a debug location
+/// is the same arithmetic the code uses, with no second rule about where the frame begins that could drift.
+const DW_OP_BREG7: u8 = 0x77;
+
+/// `DW_ATE_*`: how a debugger should read a scalar's bytes.
+pub(crate) const DW_ATE_ADDRESS: u8 = 0x01;
+pub(crate) const DW_ATE_FLOAT: u8 = 0x04;
+pub(crate) const DW_ATE_SIGNED: u8 = 0x05;
+pub(crate) const DW_ATE_UNSIGNED: u8 = 0x07;
+
+/// The encoding and byte width of a C type, or `None` for one an object cannot have.
+///
+/// **One answer for globals and locals both.** The same match had started in two places - the object describer
+/// and the lowering - and two copies of the mapping from C's types to DWARF's encodings is knowledge that
+/// drifts one entry at a time (`M11.4b`).
+pub(crate) fn encoding_of(
+    types: &crate::types::Types,
+    ty: crate::types::TypeId,
+) -> Option<(u8, u8)> {
+    Some(match types.kind(ty) {
+        crate::types::Type::Int { signed, bits } => (
+            if *signed {
+                DW_ATE_SIGNED
+            } else {
+                DW_ATE_UNSIGNED
+            },
+            bits / 8,
+        ),
+        crate::types::Type::Bool => (DW_ATE_UNSIGNED, 1),
+        crate::types::Type::Pointer(_) => (DW_ATE_ADDRESS, 8),
+        crate::types::Type::Float { bits } => (DW_ATE_FLOAT, bits / 8),
+        _ => return None,
+    })
+}
+
+/// A function, as a debugger sees it: its address range, and the locals that live in its frame.
+///
+/// **Only the locals that stayed in the frame.** A value `mem2reg` promoted lives in a register and moves,
+/// which is a location *list*; those are not described here rather than described wrongly.
+#[derive(Debug, Clone)]
+pub(crate) struct FunctionDebug {
+    pub name: String,
+    pub low_pc: u64,
+    pub high_pc: u64,
+    pub locals: Vec<LocalVariable>,
+}
+
+/// One local: what to call it, how to print it, and where in the frame it sits.
+#[derive(Debug, Clone)]
+pub(crate) struct LocalVariable {
+    pub name: String,
+    pub type_label: String,
+    pub size: u8,
+    pub encoding: u8,
+    /// The offset **from `rsp`**, which is what `DW_AT_frame_base = DW_OP_breg7(0)` declares and what the
+    /// encoder already computes for `Op::LoadLocal`.
+    pub frame_offset: i64,
+}
 
 /// A file-scope object a debugger can print: its name, the C type to show it as, and where it is.
 ///
@@ -98,6 +162,7 @@ pub(super) fn sections_for(
     low_pc: u64,
     high_pc: u64,
     globals: &[(&GlobalVariable, u64)],
+    functions: &[FunctionDebug],
 ) -> Sections {
     // **A file appears once in the table**, however many includes reach it: the same header is read by
     // every unit, and `llvm-dwarfdump` warns about a duplicate name in a table that is indexed by number
@@ -133,7 +198,7 @@ pub(super) fn sections_for(
     }
     rows.sort_by_key(|row| row.address);
     let unit = files.first().map_or("", |file| file.name());
-    sections(unit, &names, &rows, low_pc, high_pc, globals)
+    sections(unit, &names, &rows, low_pc, high_pc, globals, functions)
 }
 
 /// Build the three sections for one compilation unit.
@@ -148,10 +213,11 @@ pub(super) fn sections(
     low_pc: u64,
     high_pc: u64,
     globals: &[(&GlobalVariable, u64)],
+    functions: &[FunctionDebug],
 ) -> Sections {
     Sections {
         abbrev: abbrev(),
-        info: info(unit_name, low_pc, high_pc, globals),
+        info: info(unit_name, low_pc, high_pc, globals, functions),
         line: line_program(files, lines, high_pc),
     }
 }
@@ -209,6 +275,20 @@ fn abbrev() -> Vec<u8> {
             (AT_EXTERNAL, FORM_FLAG_PRESENT),
         ],
     );
+    // 4: a function, with a frame base - so its locals can be described relative to it. The base is `rsp`
+    // (`DW_OP_breg7`), which is the register the encoder already addresses locals from.
+    declaration(
+        &mut bytes,
+        4,
+        DW_TAG_SUBPROGRAM,
+        true,
+        &[
+            (AT_NAME, FORM_STRING),
+            (AT_LOW_PC, FORM_ADDR),
+            (AT_HIGH_PC, FORM_DATA8),
+            (AT_FRAME_BASE, FORM_EXPRLOC),
+        ],
+    );
     varint(&mut bytes, 0); // no more abbreviations
                            // **Padded to four bytes inside the section, not in the file.** An abbreviation table ends at its zero
                            // code, so trailing zeros are another empty table - legal, and ignored. `llvm-dwarfdump` treated a
@@ -249,7 +329,13 @@ fn declaration(
 ///
 /// `globals` carries each object's address already added up by the writer - an object file's section offset
 /// and a linked image's address are different numbers for the same object.
-fn info(unit_name: &str, low_pc: u64, high_pc: u64, globals: &[(&GlobalVariable, u64)]) -> Vec<u8> {
+fn info(
+    unit_name: &str,
+    low_pc: u64,
+    high_pc: u64,
+    globals: &[(&GlobalVariable, u64)],
+    functions: &[FunctionDebug],
+) -> Vec<u8> {
     let mut body = Vec::new();
     varint(&mut body, 1); // the compile unit's own abbreviation
     text(&mut body, unit_name);
@@ -259,36 +345,74 @@ fn info(unit_name: &str, low_pc: u64, high_pc: u64, globals: &[(&GlobalVariable,
 
     // The type table first: a debugger resolves `DW_AT_type` against the unit, so order does not matter,
     // but types before the things that use them is what every compiler writes and what a reader expects.
-    let mut types: Vec<(&str, &GlobalVariable)> = Vec::new();
+    // **Globals and locals share it** - one `DW_TAG_base_type` per distinct C type, however many objects have
+    // that type (`M11.4b`).
+    let mut types: Vec<(&str, u8, u8)> = Vec::new();
     for (global, _) in globals {
-        if !types.iter().any(|(label, _)| *label == global.type_label) {
-            types.push((&global.type_label, global));
+        if !types
+            .iter()
+            .any(|(label, _, _)| *label == global.type_label)
+        {
+            types.push((&global.type_label, global.encoding, global.size));
         }
     }
-    // **`DW_AT_type` is an offset from the unit's start**, and a DIE's offset is where its abbreviation code
-    // stands: eleven bytes of header, then everything the body already holds. So the offsets are recorded as
-    // the body grows rather than computed from sizes that change.
+    for function in functions {
+        for local in &function.locals {
+            if !types.iter().any(|(label, _, _)| *label == local.type_label) {
+                types.push((&local.type_label, local.encoding, local.size));
+            }
+        }
+    } // **`DW_AT_type` is an offset from the unit's start**, and a DIE's offset is where its abbreviation code
+      // stands: eleven bytes of header, then everything the body already holds. So the offsets are recorded as
+      // the body grows rather than computed from sizes that change.
     const HEADER: u32 = 11; // the length, the version, the abbreviation offset, the address size
     let mut offset_of: Vec<u32> = Vec::new();
-    for (label, global) in &types {
+    for (label, encoding, size) in &types {
         offset_of.push(HEADER + body.len() as u32);
         varint(&mut body, 2);
         text(&mut body, label);
-        body.push(global.encoding);
-        body.push(global.size);
+        body.push(*encoding);
+        body.push(*size);
     }
     for (global, address) in globals {
         varint(&mut body, 3);
         text(&mut body, &global.name);
         let index = types
             .iter()
-            .position(|(label, _)| *label == global.type_label)
+            .position(|(label, _, _)| *label == global.type_label)
             .expect("the type was collected above");
         body.extend_from_slice(&offset_of[index].to_le_bytes());
         // `DW_OP_addr` and the address, as an expression: a length byte, the operation, eight bytes.
         varint(&mut body, 9);
         body.push(DW_OP_ADDR);
         body.extend_from_slice(&address.to_le_bytes());
+    }
+    // **The functions, with their frame-resident locals inside them.** A local's location is
+    // `DW_OP_fbreg(offset)` - an offset from `rsp`, the base the subprogram declares - and its type is a
+    // reference to the same table the globals use.
+    for function in functions {
+        varint(&mut body, 4);
+        text(&mut body, &function.name);
+        body.extend_from_slice(&function.low_pc.to_le_bytes());
+        body.extend_from_slice(&(function.high_pc - function.low_pc).to_le_bytes());
+        // The frame base, as an expression: `DW_OP_breg7` and its zero operand.
+        varint(&mut body, 2);
+        body.push(DW_OP_BREG7);
+        body.push(0);
+        for local in &function.locals {
+            varint(&mut body, 3);
+            text(&mut body, &local.name);
+            let index = types
+                .iter()
+                .position(|(label, _, _)| *label == local.type_label)
+                .expect("the type was collected above");
+            body.extend_from_slice(&offset_of[index].to_le_bytes());
+            let mut expression = vec![DW_OP_FBREG];
+            signed(&mut expression, local.frame_offset);
+            varint(&mut body, expression.len() as u64);
+            body.extend_from_slice(&expression);
+        }
+        varint(&mut body, 0); // end of the function's children
     }
     varint(&mut body, 0); // end of the compile unit's children
 
@@ -421,7 +545,7 @@ mod tests {
         // **The length field excludes itself** (DWARF 2.2.2), and a reader that disagrees reads the
         // padding after the unit as another unit. This asserts the arithmetic rather than the hex, and
         // then the two fields a debugger uses to place the unit in the code.
-        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 0x66, &[]);
+        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 0x66, &[], &[]);
         let info = &sections.info;
         let length = u32::from_le_bytes([info[0], info[1], info[2], info[3]]) as usize;
         assert_eq!(
@@ -480,6 +604,7 @@ mod tests {
             0,
             0x10,
             &[(&global, 0x1234)],
+            &[],
         )
         .info;
         let length = u32::from_le_bytes([info[0], info[1], info[2], info[3]]) as usize;
@@ -533,7 +658,7 @@ mod tests {
         // Everything below indexes into this header, and a reader that disagrees about `line_base`,
         // `line_range` or `opcode_base` decodes the same bytes into different lines - so the constants
         // are asserted, not just written.
-        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 0, &[]);
+        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 0, &[], &[]);
         let line = &sections.line;
         let header_len = u32::from_le_bytes([line[6], line[7], line[8], line[9]]) as usize;
         assert_eq!(u16::from_le_bytes([line[4], line[5]]), 4, "DWARF version");
@@ -556,7 +681,7 @@ mod tests {
 
     #[test]
     fn an_empty_table_still_ends_its_sequence() {
-        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 16, &[]);
+        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 16, &[], &[]);
         let line = &sections.line;
         let program = &line[line.len() - 5..];
         assert_eq!(

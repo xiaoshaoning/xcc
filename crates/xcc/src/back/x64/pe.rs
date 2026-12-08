@@ -252,7 +252,7 @@ impl<'a> Program<'a> {
             addr64: Vec::new(),
             text_addr64: Vec::new(),
             entry: 0,
-            debug: dwarf::sections_for(files, &[], 0, 0, &[]),
+            debug: dwarf::sections_for(files, &[], 0, 0, &[], &[]),
             files,
             thread_block: 0,
         };
@@ -530,7 +530,7 @@ impl<'a> Program<'a> {
                     .map(move |global| (global, base + u64::from(global.offset)))
             })
             .collect();
-        self.debug = dwarf::sections_for(self.files, &rows, text_address, end, &described);
+        self.debug = dwarf::sections_for(self.files, &rows, text_address, end, &described, &[]);
         let sizes = Sizes::of(self);
         let sections = Sections::new(sizes);
         self.resolve(&sections)?;
