@@ -160,7 +160,8 @@ pub(crate) fn load(
     let functions = lower::lower(module, names)?;
     let data = super::data_section(module)?;
     // The allocations are what `--explain` reads, and a JIT'ed image has nobody to show them to.
-    let assembled = coff::assemble(&functions, data);
+    // A JIT image has no file to put debug information in, and no debugger to read it.
+    let assembled = coff::assemble(&functions, data, &[]);
     let image = assembled.image;
     let Image {
         text,
@@ -170,6 +171,7 @@ pub(crate) fn load(
         // A JIT'ed image has no file to put a line table in; the symbols and the lines are the
         // *object* writer's business.
         lines: _,
+        globals: _,
     } = image;
     // The unwinder's tables go into the same allocation as the code, for one reason: `.pdata` holds
     // *image-relative* addresses, so `RtlAddFunctionTable` reads them against this base and every

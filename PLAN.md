@@ -1832,21 +1832,13 @@ a compiler they did not write:
       by `gdb -batch -ex "info locals"` on a program with a known value, which is the only test worth writing.
       A local that `mem2reg` promoted lives in a register; printing those is a location *list* per live range,
       which is a different milestone and should be named as one rather than half-done.
-- [ ] **The abbreviation table breaks at its second declaration.** `M11.4a` was attempted twice and stopped
-      twice, and the second bisect moved the diagnosis from "llvm is quirky" to "this is ours":
-      - one declaration reads fine (`--verify`: `No errors`), including with `children = yes`;
-      - **two declarations fail**, whatever the second one holds - a base type with a name, or `02 24 00 00`, a
-        declaration with *no attributes at all*. So no form, no flag and no length is involved: the reader stops
-        at the **transition between declarations**, which is the one byte the table writes between them and the
-        one thing a single-declaration table never exercises.
-      - `gdb` agrees with `llvm-dwarfdump`: it finds `counter` and `total` in the **symbol table** and says
-        `'counter' has unknown type`, so it never sees a `DW_TAG_variable`. Two readers failing is what turns a
-        suspected tool quirk into a defect of ours - the reason the second oracle (`M220`) was worth building.
-      Ruled out: the children flag; `DW_FORM_flag_present`; padding to four and to eight bytes; the declaration's
-      shape (byte-comparable with `clang`'s, which uses `DW_FORM_strp` where we inline the string).
-      **Next step**: dump the table a byte at a time next to `clang -gdwarf -g -c`'s - which does emit DWARF 4 in
-      COFF on this machine and reads back cleanly - and compare the bytes *between* two declarations rather than
-      the declarations themselves. The WIP is stashed with this note.
+- [x] **Globals a debugger can print** (`M224`): types, variable DIEs, `DW_OP_addr`, and the channel from
+      `cir::Global` through both writers. `gdb` answers `print counter` with `7` and `ptype counter` with `int`.
+      Two defects cost this milestone twice: the abbreviation terminator is a **pair** of zero bytes, and a
+      scripted edit without an assertion silently left an experiment in the product.
+- [ ] **Locals**: two thirds of slots are promoted by `mem2reg` and live in registers, so their location is a
+      list per live range. 11.4b starts with the name channel (`Inst::Slot` gains `Option<Name>`; its two match
+      sites already end in `..`).
 - [ ] **Subprogram DIEs**, which the variables hang from: `DW_TAG_subprogram` per function with `low_pc`,
       `high_pc` and `DW_AT_frame_base = DW_OP_call_frame_cfa`, plus `DW_AT_external` from the symbol class.
 

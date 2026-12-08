@@ -30,6 +30,12 @@ pub(crate) mod lower;
 pub(crate) mod pe;
 pub(crate) mod regalloc;
 
+/// `DW_ATE_*`: how a debugger should read a scalar's bytes. The four this compiler's C types can mean.
+const DW_ATE_ADDRESS: u8 = 0x01;
+const DW_ATE_FLOAT: u8 = 0x04;
+const DW_ATE_SIGNED: u8 = 0x05;
+const DW_ATE_UNSIGNED: u8 = 0x07;
+
 use crate::cir::BinOp;
 use crate::cir::CmpOp;
 use crate::cir::Segment;
@@ -710,6 +716,49 @@ pub(crate) struct MachineFunction {
     pub blocks: Vec<MachineBlock>,
 }
 
+/// **What the debugger should be able to print**, from the front end's own facts: a defined file-scope object
+/// with a name the program can use. The compiler's own objects (`.str0`) are skipped - a debugger listing them
+/// would bury the ones a person wrote - and so is anything the linker gives no address to.
+///
+/// The type comes from `cir`, where the C type still exists; the *encoding* is what tells a debugger to show a
+/// signed number, an unsigned one, a float or an address, and it is decided here because this is where the
+/// C type is still known (`M11.4a`).
+fn described_globals(
+    module: &crate::cir::Module,
+    names: &crate::intern::Interner,
+) -> Vec<dwarf::GlobalVariable> {
+    module
+        .globals
+        .iter()
+        .filter(|global| global.defined && !global.name.starts_with('.'))
+        .filter_map(|global| {
+            // A type of unknown size is incomplete, and an object cannot be of one: nothing to describe.
+            module.types.size_of(global.ty)?;
+            let (encoding, size) = match module.types.kind(global.ty) {
+                crate::types::Type::Int { signed, bits } => (
+                    if *signed {
+                        DW_ATE_SIGNED
+                    } else {
+                        DW_ATE_UNSIGNED
+                    },
+                    bits / 8,
+                ),
+                crate::types::Type::Bool => (DW_ATE_UNSIGNED, 1),
+                crate::types::Type::Pointer(_) => (DW_ATE_ADDRESS, 8),
+                crate::types::Type::Float { bits } => (DW_ATE_FLOAT, bits / 8),
+                _ => return None,
+            };
+            Some(dwarf::GlobalVariable {
+                name: global.name.clone(),
+                type_label: module.types.describe_with(global.ty, names),
+                size,
+                encoding,
+                offset: 0,
+            })
+        })
+        .collect()
+}
+
 /// Lower a whole translation unit to a COFF object, or say what is not lowered - and, when asked,
 /// the listing `--explain` prints.
 ///
@@ -742,7 +791,7 @@ fn assemble(
 ) -> Result<(coff::Image, Vec<crate::back::Explained>), NotYet> {
     let functions = lower::lower(module, names)?;
     let data = data_section(module)?;
-    let assembled = coff::assemble(&functions, data);
+    let assembled = coff::assemble(&functions, data, &described_globals(module, names));
     // **After `assemble`, not before it**: the listing shows where each value ended up, and that is
     // the allocator's answer - which `assemble` has already paid for. Asking for it here costs no
     // second scan, which is the same rule the listing itself follows.

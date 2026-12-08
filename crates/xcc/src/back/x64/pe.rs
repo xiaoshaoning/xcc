@@ -252,7 +252,7 @@ impl<'a> Program<'a> {
             addr64: Vec::new(),
             text_addr64: Vec::new(),
             entry: 0,
-            debug: dwarf::sections_for(files, &[], 0, 0),
+            debug: dwarf::sections_for(files, &[], 0, 0, &[]),
             files,
             thread_block: 0,
         };
@@ -502,17 +502,35 @@ impl<'a> Program<'a> {
         // **Before the sizes, because the sizes count them.** The line table covers every operation the
         // program has, in `.text` order, and `.text` is finished by now - the thunks were appended during
         // `gather`, and their rows are as real as a function's.
-        // **The rows are `.text`-relative and a debugger wants image-relative addresses**, so `.text`'s
-        // own runtime address is added here - it is the number the PE header will carry, and a line
-        // table that disagreed with it would describe an address the loader never uses.
-        let text_address = Sections::new(Sizes::of(self)).text.address;
-        let rows: Vec<(u32, crate::diag::Span)> = self
+        // **Every address in the image's DWARF is the absolute one the loader uses**, because this image
+        // has a fixed base (`DYNAMIC_BASE` is not set, so `IMAGE_BASE` is where it always loads) and because
+        // `gdb` takes a `DW_OP_addr` literally rather than adding the base: measured, `0x10068` unmapped
+        // against `0x140010068` holding the value (`M224`). The object file is the opposite case - its
+        // addresses are section-relative, and there is no loader to ask.
+        let sections_here = Sections::new(Sizes::of(self));
+        let base = IMAGE_BASE;
+        let text_address = base + u64::from(sections_here.text.address);
+        let rows: Vec<(u64, crate::diag::Span)> = self
             .lines()
             .into_iter()
-            .map(|(offset, span)| (text_address + offset, span))
+            .map(|(offset, span)| (text_address + u64::from(offset), span))
             .collect();
-        let end = text_address + self.text.len() as u32;
-        self.debug = dwarf::sections_for(self.files, &rows, text_address, end);
+        let end = text_address + self.text.len() as u64;
+        // **A global's address is where its unit's data landed plus its offset in it**, which is a number only
+        // a link knows: the object writer's answer is the section offset, and this one is the address.
+        let data_address = base + u64::from(sections_here.data.address);
+        let described: Vec<(&dwarf::GlobalVariable, u64)> = self
+            .units
+            .iter()
+            .zip(&self.unit_data)
+            .flat_map(|(unit, unit_base)| {
+                let base = data_address + u64::from(*unit_base);
+                unit.globals
+                    .iter()
+                    .map(move |global| (global, base + u64::from(global.offset)))
+            })
+            .collect();
+        self.debug = dwarf::sections_for(self.files, &rows, text_address, end, &described);
         let sizes = Sizes::of(self);
         let sections = Sections::new(sizes);
         self.resolve(&sections)?;

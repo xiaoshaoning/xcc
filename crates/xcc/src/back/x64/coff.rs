@@ -178,6 +178,9 @@ pub(crate) struct Image {
     /// table a debugger or a crash lookup wants, collected where the addresses are still being
     /// decided.
     pub lines: Vec<(u32, crate::diag::Span)>,
+    /// Every defined file-scope object a debugger can print, with the C facts about it and where it sits in
+    /// `.data`. Filled by `assemble` from the descriptions the front end supplied (`M11.4a`).
+    pub globals: Vec<dwarf::GlobalVariable>,
 }
 
 /// `.xdata` and `.pdata`, laid out once for both consumers: the object writer turns the entries into
@@ -233,7 +236,29 @@ pub(crate) struct Assembled {
 }
 
 /// Encode every function into one image.
-pub(crate) fn assemble(functions: &[MachineFunction], data: Data) -> Assembled {
+/// `described` says which file-scope objects the source *named* and what C type each has: the back end knows
+/// where an object landed, and only the front end knows what to call it.
+pub(crate) fn assemble(
+    functions: &[MachineFunction],
+    data: Data,
+    described: &[dwarf::GlobalVariable],
+) -> Assembled {
+    // **The offset comes from here, the name and type from the caller.** A `static` and an external object
+    // are both in `data.symbols`; a description with no symbol is an object the program never defined, and an
+    // object with no description is the compiler's own (`.str0`) and not a name a debugger should show.
+    let globals: Vec<dwarf::GlobalVariable> = described
+        .iter()
+        .filter_map(|global| {
+            let symbol = data
+                .symbols
+                .iter()
+                .find(|symbol| symbol.name == global.name && !symbol.thread)?;
+            Some(dwarf::GlobalVariable {
+                offset: symbol.offset,
+                ..(*global).clone()
+            })
+        })
+        .collect();
     let mut allocations = Vec::with_capacity(functions.len());
     let mut text = Vec::new();
     let mut placed = Vec::new();
@@ -276,6 +301,7 @@ pub(crate) fn assemble(functions: &[MachineFunction], data: Data) -> Assembled {
             lines,
             data,
             unwind,
+            globals,
         },
         allocations,
     }
@@ -527,8 +553,20 @@ fn write_object(image: &Image, files: &[crate::source::SourceFile]) -> Vec<u8> {
     // form `llvm-dwarfdump` and `gdb` read (`M11.1`). Three sections, because DWARF divides them by
     // what a tool asks for: the abbreviations a unit uses, the unit itself, and its line program.
     if !image.lines.is_empty() && !files.is_empty() {
-        let length = image.text.len() as u32;
-        let sections_out = dwarf::sections_for(files, &image.lines, 0, length);
+        let length = u64::try_from(image.text.len()).expect("a section fits in an address");
+        let globals = image
+            .globals
+            .iter()
+            .map(|global| (global, u64::from(global.offset)))
+            .collect::<Vec<_>>();
+        // An object's addresses are section-relative, and DWARF carries them as sixty-four-bit values
+        // because the format cannot know what a linker will add (`M224`).
+        let lines: Vec<(u64, crate::diag::Span)> = image
+            .lines
+            .iter()
+            .map(|(offset, span)| (u64::from(*offset), *span))
+            .collect();
+        let sections_out = dwarf::sections_for(files, &lines, 0, length, &globals);
         for (name, bytes) in [
             (".debug_abbrev", sections_out.abbrev),
             (".debug_info", sections_out.info),
@@ -690,6 +728,7 @@ mod tests {
             data: Data::default(),
             unwind: Vec::new(),
             lines: Vec::new(),
+            globals: Vec::new(),
         }
     }
 
@@ -724,6 +763,7 @@ mod tests {
                 data,
                 unwind: Vec::new(),
                 lines: Vec::new(),
+                globals: Vec::new(),
             },
             &[],
         );

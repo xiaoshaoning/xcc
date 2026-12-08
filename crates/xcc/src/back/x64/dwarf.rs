@@ -18,8 +18,9 @@
 
 /// One row of the table: where an instruction is, and the source position that produced it.
 pub(super) struct LineRow {
-    /// Offset in `.text`, ascending across the table.
-    pub address: u32,
+    /// The address, ascending across the table. **Sixty-four bits**: a PE's addresses are the loader's, and
+    /// this image's preferred base is above what thirty-two can hold (`M224`).
+    pub address: u64,
     /// One-based line number.
     pub line: u32,
     /// Index into `files`.
@@ -35,16 +36,50 @@ pub(super) struct Sections {
 }
 
 const DW_TAG_COMPILE_UNIT: u64 = 0x11;
-/// `DW_AT_name`, `DW_AT_comp_dir`, `DW_AT_low_pc`, `DW_AT_high_pc`, `DW_AT_stmt_list`.
+const DW_TAG_BASE_TYPE: u64 = 0x24;
+const DW_TAG_VARIABLE: u64 = 0x34;
+/// `DW_AT_name`, `DW_AT_stmt_list`, `DW_AT_low_pc`, `DW_AT_high_pc`, `DW_AT_location`, `DW_AT_type`,
+/// `DW_AT_encoding`, `DW_AT_byte_size`, `DW_AT_external`.
 const AT_NAME: u64 = 0x03;
 const AT_STMT_LIST: u64 = 0x10;
 const AT_LOW_PC: u64 = 0x11;
 const AT_HIGH_PC: u64 = 0x12;
-/// `DW_FORM_string`, `DW_FORM_sec_offset`, `DW_FORM_addr`, `DW_FORM_data8`.
+const AT_LOCATION: u64 = 0x02;
+const AT_TYPE: u64 = 0x49;
+const AT_ENCODING: u64 = 0x3e;
+const AT_BYTE_SIZE: u64 = 0x0b;
+const AT_EXTERNAL: u64 = 0x3f;
+/// `DW_FORM_string`, `DW_FORM_data8`, `DW_FORM_addr`, `DW_FORM_sec_offset`, `DW_FORM_exprloc`,
+/// `DW_FORM_ref4`, `DW_FORM_data1`, `DW_FORM_flag_present`.
 const FORM_STRING: u64 = 0x08;
 const FORM_DATA8: u64 = 0x07;
 const FORM_ADDR: u64 = 0x01;
 const FORM_SEC_OFFSET: u64 = 0x17;
+const FORM_EXPRLOC: u64 = 0x18;
+const FORM_REF4: u64 = 0x13;
+const FORM_DATA1: u64 = 0x0b;
+const FORM_FLAG_PRESENT: u64 = 0x19;
+
+/// `DW_OP_addr`: an operation whose operand is the object's address, which is how a global that lives in
+/// `.data` is described for its whole life - no location list, no approximation (`M11.4a`).
+const DW_OP_ADDR: u8 = 0x03;
+
+/// A file-scope object a debugger can print: its name, the C type to show it as, and where it is.
+///
+/// The *address* is not here on purpose. An object file holds a section offset and a linked image holds an
+/// address, and only the writer knows which it is building (`M11.4a`).
+#[derive(Clone)]
+pub(crate) struct GlobalVariable {
+    pub name: String,
+    /// `int`, `unsigned int`, `char *` - whatever the type table should spell.
+    pub type_label: String,
+    pub size: u8,
+    /// `DW_ATE_signed`, `DW_ATE_unsigned`, `DW_ATE_float` or `DW_ATE_address`.
+    pub encoding: u8,
+    /// Where it sits **in `.data`**: a section offset in an object file, an image-relative address once
+    /// linked. The writer adds its section's address and nothing else.
+    pub offset: u32,
+}
 
 const DW_LNS_COPY: u8 = 1;
 const DW_LNS_ADVANCE_PC: u8 = 2;
@@ -59,9 +94,10 @@ const DW_LNE_END_SEQUENCE: u8 = 1;
 /// turns a byte offset into a line number - which is a fact only the file knows (`M221`).
 pub(super) fn sections_for(
     files: &[crate::source::SourceFile],
-    lines: &[(u32, crate::diag::Span)],
-    low_pc: u32,
-    high_pc: u32,
+    lines: &[(u64, crate::diag::Span)],
+    low_pc: u64,
+    high_pc: u64,
+    globals: &[(&GlobalVariable, u64)],
 ) -> Sections {
     // **A file appears once in the table**, however many includes reach it: the same header is read by
     // every unit, and `llvm-dwarfdump` warns about a duplicate name in a table that is indexed by number
@@ -97,7 +133,7 @@ pub(super) fn sections_for(
     }
     rows.sort_by_key(|row| row.address);
     let unit = files.first().map_or("", |file| file.name());
-    sections(unit, &names, &rows, low_pc, high_pc)
+    sections(unit, &names, &rows, low_pc, high_pc, globals)
 }
 
 /// Build the three sections for one compilation unit.
@@ -109,12 +145,13 @@ pub(super) fn sections(
     unit_name: &str,
     files: &[String],
     lines: &[LineRow],
-    low_pc: u32,
-    high_pc: u32,
+    low_pc: u64,
+    high_pc: u64,
+    globals: &[(&GlobalVariable, u64)],
 ) -> Sections {
     Sections {
         abbrev: abbrev(),
-        info: info(unit_name, low_pc, high_pc),
+        info: info(unit_name, low_pc, high_pc, globals),
         line: line_program(files, lines, high_pc),
     }
 }
@@ -129,46 +166,135 @@ pub(super) fn sections(
 /// file *names*. The first version passed `files.first()` - a file name in the directory's place - and a
 /// debugger believes what it is told, so the unit resolved every relative name against a path that cannot
 /// exist. Absent is right where wrong is possible.
+/// The abbreviation table: the compile unit, a scalar type, and an object.
 fn abbrev() -> Vec<u8> {
     let mut bytes = Vec::new();
-    varint(&mut bytes, 1); // abbreviation code 1
-    varint(&mut bytes, DW_TAG_COMPILE_UNIT);
-    bytes.push(0); // no children
-    for (attribute, form) in [
-        (AT_NAME, FORM_STRING),
-        (AT_STMT_LIST, FORM_SEC_OFFSET),
-        (AT_LOW_PC, FORM_ADDR),
-        (AT_HIGH_PC, FORM_DATA8),
-    ] {
-        varint(&mut bytes, attribute);
-        varint(&mut bytes, form);
-    }
-    varint(&mut bytes, 0); // no more attributes
+    // 1: the compile unit, which now has **children** - the types and the variables hang off it.
+    declaration(
+        &mut bytes,
+        1,
+        DW_TAG_COMPILE_UNIT,
+        true,
+        &[
+            (AT_NAME, FORM_STRING),
+            (AT_STMT_LIST, FORM_SEC_OFFSET),
+            (AT_LOW_PC, FORM_ADDR),
+            (AT_HIGH_PC, FORM_DATA8),
+        ],
+    );
+    // 2: a scalar type. Its encoding is what tells a debugger whether to show a signed number, an unsigned
+    // one, or an address - the difference between `-1` and `4294967295` for the same four bytes.
+    declaration(
+        &mut bytes,
+        2,
+        DW_TAG_BASE_TYPE,
+        false,
+        &[
+            (AT_NAME, FORM_STRING),
+            (AT_ENCODING, FORM_DATA1),
+            (AT_BYTE_SIZE, FORM_DATA1),
+        ],
+    );
+    // 3: an object. `DW_AT_location` is an expression - `DW_OP_addr` and eight bytes - and `DW_AT_type` a
+    // reference to a type above, counted from the start of the unit.
+    declaration(
+        &mut bytes,
+        3,
+        DW_TAG_VARIABLE,
+        false,
+        &[
+            (AT_NAME, FORM_STRING),
+            (AT_TYPE, FORM_REF4),
+            (AT_LOCATION, FORM_EXPRLOC),
+            (AT_EXTERNAL, FORM_FLAG_PRESENT),
+        ],
+    );
     varint(&mut bytes, 0); // no more abbreviations
-                           // **Padded to four bytes inside the section, not in the file.** An abbreviation table ends at its
-                           // zero code, so trailing zeros are another empty table - legal, and ignored. `llvm-dwarfdump` treated
-                           // a thirteen-byte `.debug_abbrev` whose raw size was not a multiple of four as `< EMPTY >` and then
-                           // reported the compile unit's abbreviation offset as invalid, while `objdump` and `llvm-readobj`
-                           // read the same thirteen bytes correctly.
+                           // **Padded to four bytes inside the section, not in the file.** An abbreviation table ends at its zero
+                           // code, so trailing zeros are another empty table - legal, and ignored. `llvm-dwarfdump` treated a
+                           // thirteen-byte `.debug_abbrev` whose raw size was not a multiple of four as `< EMPTY >` (`M221`).
     while bytes.len() % 4 != 0 {
         bytes.push(0);
     }
     bytes
 }
 
+/// One abbreviation declaration: its code, tag, whether it has children, and its `(attribute, form)` pairs.
+fn declaration(
+    bytes: &mut Vec<u8>,
+    code: u64,
+    tag: u64,
+    children: bool,
+    attributes: &[(u64, u64)],
+) {
+    varint(bytes, code);
+    varint(bytes, tag);
+    bytes.push(u8::from(children));
+    for (attribute, form) in attributes {
+        varint(bytes, *attribute);
+        varint(bytes, *form);
+    }
+    // **A PAIR of zero bytes ends the attribute list** (DWARF 4, 7.3: "the attribute list is terminated by a
+    // pair of zero bytes"), not one. A single zero is what a reader consumes as the *first half* of that pair,
+    // so it takes the next declaration's code byte as the second half and every declaration after the first is
+    // misread. One declaration appeared to work because the table's own terminator supplied the second zero by
+    // accident - which is exactly what a table with one entry hides (`M11.4a`).
+    varint(bytes, 0);
+    varint(bytes, 0);
+}
+
 /// The compile unit: a header, then the abbreviation code and its five values.
-fn info(unit_name: &str, low_pc: u32, high_pc: u32) -> Vec<u8> {
+/// The compile unit: a header, the unit's own DIE, then a type per distinct scalar and a variable per
+/// object, and the null that ends a child list.
+///
+/// `globals` carries each object's address already added up by the writer - an object file's section offset
+/// and a linked image's address are different numbers for the same object.
+fn info(unit_name: &str, low_pc: u64, high_pc: u64, globals: &[(&GlobalVariable, u64)]) -> Vec<u8> {
     let mut body = Vec::new();
-    varint(&mut body, 1); // the abbreviation above
+    varint(&mut body, 1); // the compile unit's own abbreviation
     text(&mut body, unit_name);
     body.extend_from_slice(&0u32.to_le_bytes()); // `stmt_list`: offset 0 in `.debug_line`
-    body.extend_from_slice(&u64::from(low_pc).to_le_bytes()); // `low_pc`
-    body.extend_from_slice(&u64::from(high_pc - low_pc).to_le_bytes()); // `high_pc`, a length
+    body.extend_from_slice(&low_pc.to_le_bytes()); // `low_pc`
+    body.extend_from_slice(&(high_pc - low_pc).to_le_bytes()); // `high_pc`, a length
+
+    // The type table first: a debugger resolves `DW_AT_type` against the unit, so order does not matter,
+    // but types before the things that use them is what every compiler writes and what a reader expects.
+    let mut types: Vec<(&str, &GlobalVariable)> = Vec::new();
+    for (global, _) in globals {
+        if !types.iter().any(|(label, _)| *label == global.type_label) {
+            types.push((&global.type_label, global));
+        }
+    }
+    // **`DW_AT_type` is an offset from the unit's start**, and a DIE's offset is where its abbreviation code
+    // stands: eleven bytes of header, then everything the body already holds. So the offsets are recorded as
+    // the body grows rather than computed from sizes that change.
+    const HEADER: u32 = 11; // the length, the version, the abbreviation offset, the address size
+    let mut offset_of: Vec<u32> = Vec::new();
+    for (label, global) in &types {
+        offset_of.push(HEADER + body.len() as u32);
+        varint(&mut body, 2);
+        text(&mut body, label);
+        body.push(global.encoding);
+        body.push(global.size);
+    }
+    for (global, address) in globals {
+        varint(&mut body, 3);
+        text(&mut body, &global.name);
+        let index = types
+            .iter()
+            .position(|(label, _)| *label == global.type_label)
+            .expect("the type was collected above");
+        body.extend_from_slice(&offset_of[index].to_le_bytes());
+        // `DW_OP_addr` and the address, as an expression: a length byte, the operation, eight bytes.
+        varint(&mut body, 9);
+        body.push(DW_OP_ADDR);
+        body.extend_from_slice(&address.to_le_bytes());
+    }
+    varint(&mut body, 0); // end of the compile unit's children
 
     let mut bytes = Vec::new();
-    // **The seven bytes of header that follow the length are inside it** (DWARF 2.2.2: the unit is the
-    // length field plus what it counts). Writing `body.len()` there leaves the unit three bytes shorter
-    // than its contents, and a reader finds a second unit made of the leftover text.
+    // **The seven bytes of header that follow the length are inside it** (DWARF 2.2.2). Writing `body.len()`
+    // left the unit three bytes short of its contents and a reader found a second unit (`M221`).
     let counted = body.len() + 2 + 4 + 1;
     bytes.extend_from_slice(&(counted as u32).to_le_bytes());
     bytes.extend_from_slice(&4u16.to_le_bytes()); // DWARF version 4
@@ -179,7 +305,7 @@ fn info(unit_name: &str, low_pc: u32, high_pc: u32) -> Vec<u8> {
 }
 
 /// The line-number program: a header naming the files, then one row per address.
-fn line_program(files: &[String], lines: &[LineRow], end: u32) -> Vec<u8> {
+fn line_program(files: &[String], lines: &[LineRow], end: u64) -> Vec<u8> {
     // The six header bytes, then the operand lengths of the twelve standard opcodes: minimum
     // instruction length, maximum operations per instruction (DWARF 4), default `is_stmt`, line base,
     // line range, opcode base. A reader that disagrees about the last three decodes the same program
@@ -198,10 +324,10 @@ fn line_program(files: &[String], lines: &[LineRow], end: u32) -> Vec<u8> {
     let mut program = Vec::new();
     // A row of zeros is a row no instruction has: `low_pc` is 0 and the first `advance_pc` reaches the
     // real address, which keeps the program honest without a special case for the first row.
-    let mut address = 0u32;
+    let mut address = 0u64;
     let mut line = 1u32;
     let mut file = 0u16;
-    let mut previous: Option<(u32, u32, u16)> = None;
+    let mut previous: Option<(u64, u32, u16)> = None;
     for row in lines {
         // The encoder can emit two rows for one address - a line's first instruction and a later one -
         // and a repeated position says nothing the first did.
@@ -221,7 +347,7 @@ fn line_program(files: &[String], lines: &[LineRow], end: u32) -> Vec<u8> {
         }
         if row.address != address {
             program.push(DW_LNS_ADVANCE_PC);
-            varint(&mut program, u64::from(row.address - address));
+            varint(&mut program, row.address - address);
             address = row.address;
         }
         program.push(DW_LNS_COPY);
@@ -230,7 +356,7 @@ fn line_program(files: &[String], lines: &[LineRow], end: u32) -> Vec<u8> {
     // the one it just left.
     if end > address {
         program.push(DW_LNS_ADVANCE_PC);
-        varint(&mut program, u64::from(end - address));
+        varint(&mut program, end - address);
     }
     program.extend_from_slice(&[0, 1, DW_LNE_END_SEQUENCE]);
 
@@ -295,7 +421,7 @@ mod tests {
         // **The length field excludes itself** (DWARF 2.2.2), and a reader that disagrees reads the
         // padding after the unit as another unit. This asserts the arithmetic rather than the hex, and
         // then the two fields a debugger uses to place the unit in the code.
-        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 0x66);
+        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 0x66, &[]);
         let info = &sections.info;
         let length = u32::from_le_bytes([info[0], info[1], info[2], info[3]]) as usize;
         assert_eq!(
@@ -319,7 +445,87 @@ mod tests {
             &0x66u64.to_le_bytes(),
             "the high address is the text's length, in its own field"
         );
-        assert_eq!(high_pc_at + 8, info.len(), "and nothing follows it");
+        // Since the unit has children (`M11.4a` closes it with a null), one byte follows `high_pc`: the
+        // abbreviation code of the terminator. Nothing else may.
+        assert_eq!(
+            high_pc_at + 8 + 1,
+            info.len(),
+            "the null that ends the children, and nothing else"
+        );
+        assert_eq!(
+            info[high_pc_at + 8],
+            0,
+            "a zero abbreviation code ends the child list"
+        );
+    }
+
+    #[test]
+    fn one_global_puts_a_type_and_a_variable_where_the_offsets_say() {
+        // **The name is long on purpose.** The first version of this test used `"t.c"` and passed while the
+        // product failed: every offset below is derived from the length of the unit's name, so a four-byte
+        // name hid an error that only a real path shows. A test whose fixture hides the variable is a test of
+        // the fixture (`M223`).
+        let global = GlobalVariable {
+            name: "counter".to_owned(),
+            type_label: "int".to_owned(),
+            size: 4,
+            encoding: 0x05,
+            offset: 0,
+        };
+        let unit_name = "C:/projects/example/src/main.c";
+        let info = sections(
+            unit_name,
+            &[unit_name.to_owned()],
+            &[],
+            0,
+            0x10,
+            &[(&global, 0x1234)],
+        )
+        .info;
+        let length = u32::from_le_bytes([info[0], info[1], info[2], info[3]]) as usize;
+        assert_eq!(
+            length + 4,
+            info.len(),
+            "the unit is its length and the four bytes that state it"
+        );
+        // Find the children by what they *are*, not by where a computation says they should be: the type DIE
+        // is the one whose name is `int`, and the variable is the one whose name is `counter`.
+        let int_at = info
+            .windows(4)
+            .position(|window| window == b"int\0")
+            .expect("the base type's name");
+        assert_eq!(
+            info[int_at - 1],
+            2,
+            "a base type's abbreviation code stands before its name"
+        );
+        assert_eq!(info[int_at + 4], 0x05, "signed");
+        assert_eq!(info[int_at + 5], 4, "four bytes");
+        let counter_at = info
+            .windows(8)
+            .position(|window| window == b"counter\0")
+            .expect("the object's name");
+        assert_eq!(info[counter_at - 1], 3, "then the object");
+        // The type reference is a four-byte unit-relative offset (`DW_FORM_ref4`): where the type DIE's
+        // abbreviation code stands.
+        let reference = counter_at + 8; // "counter" and its NUL
+        let type_offset = u32::from_le_bytes(info[reference..reference + 4].try_into().unwrap());
+        assert_eq!(
+            type_offset,
+            (int_at - 1) as u32,
+            "the reference points at the type's abbreviation code"
+        );
+        assert_eq!(
+            info[reference + 4],
+            9,
+            "then an expression: nine bytes long"
+        );
+        assert_eq!(info[reference + 5], DW_OP_ADDR);
+        assert_eq!(
+            &info[reference + 6..reference + 14],
+            &0x1234u64.to_le_bytes()
+        );
+        assert_eq!(info[info.len() - 1], 0, "a zero code ends the children");
     }
 
     #[test]
@@ -327,7 +533,7 @@ mod tests {
         // Everything below indexes into this header, and a reader that disagrees about `line_base`,
         // `line_range` or `opcode_base` decodes the same bytes into different lines - so the constants
         // are asserted, not just written.
-        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 0);
+        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 0, &[]);
         let line = &sections.line;
         let header_len = u32::from_le_bytes([line[6], line[7], line[8], line[9]]) as usize;
         assert_eq!(u16::from_le_bytes([line[4], line[5]]), 4, "DWARF version");
@@ -350,7 +556,7 @@ mod tests {
 
     #[test]
     fn an_empty_table_still_ends_its_sequence() {
-        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 16);
+        let sections = sections("t.c", &["t.c".to_string()], &[], 0, 16, &[]);
         let line = &sections.line;
         let program = &line[line.len() - 5..];
         assert_eq!(

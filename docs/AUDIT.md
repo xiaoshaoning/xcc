@@ -786,6 +786,50 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M224 - 2026-12-01 - a debugger prints a global: 11.4a
+
+`M223` ended with the abbreviation table parsing and the child stream still wrong. It is finished, and `gdb` on a
+linked program answers:
+
+```text
+Thread 1 hit Breakpoint 1, main () at .../glob.c:4
+4     int main(void) { counter += 1; printf("%d %d\n", counter, total); return 0; }
+(gdb) print counter     -> $1 = 7
+(gdb) print total       -> $2 = 41
+(gdb) ptype counter     -> type = int
+```
+
+with `llvm-dwarfdump --verify` reporting `No errors` on the object **and** on the image.
+
+**The four defects, in the order they had to be fixed**, each invisible until the one before it was:
+
+1. **The abbreviation terminator is a PAIR of zero bytes** (DWARF 4, 7.3) - `M223`.
+2. **A scripted edit that silently did not match.** After the pair fix the table parsed (`valid abbreviations
+   are 1-3`) but declaration 2 read `02 24 00 00 00`, no attributes at all, while the DIE wrote name, encoding
+   and size. The restore step was a bare `s.replace(...)` with no assertion: it matched nothing, said nothing,
+   and left an *experiment's* empty declaration in the product. Every source-editing script needs the
+   assertion; the ones that had it reported, and this one did not.
+3. **A test that hid the defect it was written to catch** - `M223`'s lesson, now applied: the test uses a long
+   name and finds the DIEs by *what they are* (`int`, `counter`), not by an offset computed from the name.
+4. **The image's DWARF addresses are absolute and sixty-four bits.** `gdb` takes a `DW_OP_addr` literally:
+   `0x10068` was unmapped while `0x140010068` held the value. This image is fixed-base (`DYNAMIC_BASE` clear),
+   so the preferred base is added - and that base is `0x1_4000_0000`, which does not fit a `u32`, which is what
+   forced the widening through `LineRow`, `sections_for`, `line_program` and the global addresses. DWARF has
+   always said addresses are address-sized; only our types had been small.
+
+**Delivered**: a `DW_TAG_base_type` per distinct scalar (name, `DW_ATE_*` encoding, byte size), a
+`DW_TAG_variable` per defined file-scope object (name, `DW_AT_type` as `DW_FORM_ref4`, `DW_OP_addr`), and the
+channel that carries it - `cir::Global` holds the name and the C type, `described_globals` turns a type into an
+encoding where the C type still exists, `coff::assemble` fills each object's offset from the data symbols, and
+each writer adds the address only it can know.
+
+**Not delivered, and now with reasons**: locals - two thirds are promoted by `mem2reg` and live in registers, so
+their location is a list per live range (`11.4b`); and CodeView/PDB, the same facts in `link.exe`'s format
+(`11.5`).
+
+235 unit (one new), 65 exe, 19 real, 7 x64, 41 CLI, 5 hostile, 6 invalid, 58 parse, 1 ratchet, both oracles;
+fmt and clippy clean with and without `--features allocation-count`.
+
 ### M223 - 2026-12-01 - a terminator is a pair of zeros, and the test that hid the next defect
 
 `M11.4a` (variables a debugger can print) was attempted and stopped twice. The bisect had narrowed the failure
