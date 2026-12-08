@@ -852,6 +852,33 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M239 - 2026-12-01 - a variable a debugger knows and cannot read, which is better than one it denies
+
+`M238` found the defect and named the fix: a promoted local with **no location** was getting **no DIE at all**, so a
+type that exists in the source was invisible because its value had no home. DWARF has an empty location list for
+exactly this - the variable is declared and not available anywhere in the function - and it costs one branch.
+
+```text
+(gdb) ptype x   ->  type = int
+(gdb) print x   ->  <optimized out>
+(gdb) ptype y   ->  type = int
+```
+
+`x` is now a variable a debugger knows and honestly reports as unavailable, instead of denying it exists. That is
+the difference between "this program has no such local" and "this local has no value here", and only the second is
+true.
+
+**The drop happened two layers up**, which is why the first attempt at this changed nothing: the *lowering* skipped
+a promoted local whose value had no virtual register, and a constant carried inside the instruction that reads it
+never gets one. `PromotedLocal.value` is an `Option<VReg>` now, `PromotedVariable.register` an `Option<u8>`, and
+each layer says the same thing: **absence of a location is not absence of a variable.**
+
+Gates: 240 unit, 65 exe, 19 real, 41 CLI; `--verify` says `No errors` on the object and the image; fmt and clippy
+clean with and without `--features allocation-count`.
+
+**Still open, and unchanged by this**: the range a located variable gets opens at the *defining* operation, so a
+breakpoint at function entry reads a register the definition has not written yet (`M238`).
+
 ### M238 - 2026-12-01 - the range should open after the definition, and two things the probes cannot show
 
 `M237` left one defect: a location list names a variable from the **defining** operation's own address, where a

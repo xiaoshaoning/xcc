@@ -167,10 +167,13 @@ pub(crate) struct PromotedVariable {
     pub type_label: String,
     pub size: u8,
     pub encoding: u8,
-    /// The register it lives in, by the **x86-64 encoding number** this back end uses (`Reg(n)`); [`dwarf_register`]
-    /// turns it into DWARF's own numbering, which is not the same one. An XMM register needs `DW_OP_regx` and is
-    /// skipped for now.
-    pub register: u8,
+    /// The register it lives in, by the **x86-64 encoding number** this back end uses (`Reg(n)`);
+    /// [`dwarf_register`] turns it into DWARF's own numbering, which is not the same one.
+    ///
+    /// **`None` means the value has no home, and the DIE is still written** - with an *empty* location list, which
+    /// is DWARF's way of saying "this variable exists and is not available here". Skipping the DIE instead lost the
+    /// type as well, so `ptype` failed for a variable the source declares (`M238`).
+    pub register: Option<u8>,
     /// The addresses the range spans: `[start, end)`, both real code offsets.
     pub start: u64,
     pub end: u64,
@@ -515,8 +518,14 @@ fn info(
             // addresses and *then* discovered the register had no DWARF number, and the `continue` left an
             // unterminated list in the section - which is one reader error per such variable, 57 of them on a
             // program with a CRT (`M235`).
-            let Some(register) = dwarf_register(local.register) else {
-                continue;
+            // A local with no home still gets its DIE; only a register DWARF cannot name is dropped, because a
+            // list that names the wrong register is worse than one that says nothing.
+            let register = match local.register {
+                Some(encoding) => match dwarf_register(encoding) {
+                    Some(register) => Some(register),
+                    None => continue,
+                },
+                None => None,
             };
             varint(&mut body, 5);
             text(&mut body, &local.name);
@@ -529,15 +538,22 @@ fn info(
             // reader wants exactly that: `.debug_loc` in a version-4 unit is not implemented for COFF at all,
             // while a `.debug_loclists` list addressed this way is accepted (`M236`).
             body.extend_from_slice(&(loc.len() as u32).to_le_bytes());
-            loc.push(DW_LLE_START_END);
-            loc.extend_from_slice(&local.start.to_le_bytes());
-            loc.extend_from_slice(&local.end.to_le_bytes());
-            // **One byte of expression**: `DW_OP_reg0` + n carries its register in the opcode and has no operand.
-            // Declaring two read the terminator as part of the expression and left the list unterminated - the
-            // same off-by-one the constructed control had (`M236`).
-            loc.push(1);
-            loc.push(DW_OP_REG0 + register);
-            loc.push(DW_LLE_END_OF_LIST);
+            match register {
+                Some(register) => {
+                    loc.push(DW_LLE_START_END);
+                    loc.extend_from_slice(&local.start.to_le_bytes());
+                    loc.extend_from_slice(&local.end.to_le_bytes());
+                    // **One byte of expression**: `DW_OP_reg0` + n carries its register in the opcode and has no
+                    // operand. Declaring two read the terminator as part of the expression and left the list
+                    // unterminated - the same off-by-one the constructed control had (`M236`).
+                    loc.push(1);
+                    loc.push(DW_OP_REG0 + register);
+                    loc.push(DW_LLE_END_OF_LIST);
+                }
+                // **An empty list**: the variable is declared and not available anywhere in the function. The type
+                // survives, which is the point - `ptype x` answers even when `print x` cannot (`M238`).
+                None => loc.push(DW_LLE_END_OF_LIST),
+            }
         }
         varint(&mut body, 0); // end of the function's children
     }
@@ -888,7 +904,7 @@ mod tests {
                 // `rcx`, by the encoding number this back end uses: DWARF calls it 2, not 1. The first
                 // version of this test used `rbx`, whose two numbers agree, so it could not see the
                 // difference - and every other register would have been mislabelled.
-                register: 1,
+                register: Some(1),
                 start: 0x1004,
                 end: 0x100c,
             }],

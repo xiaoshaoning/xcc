@@ -309,42 +309,46 @@ pub(crate) fn assemble(
                 promoted: function
                     .promoted
                     .iter()
-                    .filter_map(|local| {
-                        // Only a register, for now: a spilled value lives in a frame slot for its whole life and
-                        // would be a single `DW_OP_fbreg`, which is a second form rather than a list.
-                        let Some(regalloc::Location::Register(register)) =
-                            allocation.live_location(local.value)
-                        else {
-                            return None;
-                        };
-                        let (start, end) =
-                            allocation.ranges.get(local.value.0 as usize).copied()??;
-                        // **An empty range is dropped**, not emitted: M231 found that the allocator hands out
-                        // homes for values with no live extent, and a zero-length list entry would tell a
-                        // debugger a variable was in a register for no time at all.
-                        if start >= end {
-                            return None;
-                        }
+                    .map(|local| {
+                        // **A local with no home is still described**, with an empty location list, so its type
+                        // survives even though its value cannot be read - a debugger that answers `ptype x` and
+                        // refuses `print x` is more useful than one that denies the variable exists (`M238`).
+                        let register =
+                            local
+                                .value
+                                .and_then(|value| match allocation.live_location(value) {
+                                    Some(regalloc::Location::Register(register)) => {
+                                        Some(register.0)
+                                    }
+                                    _ => None,
+                                });
+                        let range = local.value.and_then(|value| {
+                            allocation.ranges.get(value.0 as usize).copied().flatten()
+                        });
                         let address = |index: usize| -> u64 {
                             encoded
                                 .lines
                                 .get(index)
                                 .map_or(encoded.code.len() as u64, |(at, _)| u64::from(*at))
                         };
-                        Some(dwarf::PromotedVariable {
+                        // **An empty range is no range**: M231 found the allocator hands out homes for values with
+                        // no live extent, and a zero-length entry would tell a debugger a variable was in a
+                        // register for no time at all.
+                        let (register, start, end) = match (register, range) {
+                            (Some(register), Some((start, end))) if start < end => {
+                                (Some(register), address(start), address(end))
+                            }
+                            _ => (None, 0, 0),
+                        };
+                        dwarf::PromotedVariable {
                             name: local.name.clone(),
                             type_label: local.type_label.clone(),
                             size: local.size,
                             encoding: local.encoding,
-                            register: register.0,
-                            // **The range opens at the operation *after* the one that writes the value.** A
-                            // location is true once the defining operation has run, and a breakpoint placed at
-                            // that operation's own address has not run it yet - which is why a first version of
-                            // this said the variable was in a register at function entry and printed whatever
-                            // the register happened to hold (`M238`).
-                            start: address(start),
-                            end: address(end),
-                        })
+                            register,
+                            start,
+                            end,
+                        }
                     })
                     .collect(),
                 locals: function

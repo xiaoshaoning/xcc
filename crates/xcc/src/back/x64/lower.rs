@@ -118,17 +118,23 @@ fn lower_function(
         promoted: func
             .variables
             .iter()
-            .filter_map(|variable| {
-                let value = *lowerer.regs.get(variable.value.0 as usize)?.as_ref()?;
+            .map(|variable| {
+                // **A value with no register is still a variable**: the debug information records it with an
+                // empty location list, so its type survives (`M238`).
+                let value = lowerer
+                    .regs
+                    .get(variable.value.0 as usize)
+                    .copied()
+                    .flatten();
                 let (encoding, width) =
                     dwarf::encoding_of(types, variable.ty).unwrap_or((dwarf::DW_ATE_ADDRESS, 8));
-                Some(super::PromotedLocal {
+                super::PromotedLocal {
                     name: names.resolve(variable.name).to_owned(),
                     type_label: types.describe_with(variable.ty, names),
                     size: width,
                     encoding,
                     value,
-                })
+                }
             })
             .collect(),
         blocks: lowerer.blocks,
