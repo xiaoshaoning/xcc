@@ -673,6 +673,7 @@ struct Sizes {
     debug_abbrev: u32,
     debug_info: u32,
     debug_line: u32,
+    debug_loc: u32,
     // No `.reloc`: it is the last section, so its size changes nothing before it, and it is computed
     // exactly - by the one function that writes it - once the addresses are known. A guessed size
     // here was a *lower* bound (it forgot a page header per page of data), so a large program would
@@ -690,6 +691,7 @@ impl Sizes {
             debug_abbrev: program.debug.abbrev.len() as u32,
             debug_info: program.debug.info.len() as u32,
             debug_line: program.debug.line.len() as u32,
+            debug_loc: program.debug.loc.len() as u32,
         }
     }
 }
@@ -713,6 +715,7 @@ struct Sections {
     debug_abbrev: Where,
     debug_info: Where,
     debug_line: Where,
+    debug_loc: Where,
     /// Where the sections start in the file: the headers, rounded up.
     headers: u32,
 }
@@ -734,7 +737,8 @@ impl Sections {
         let debug_abbrev = place(xdata.address + sizes.xdata, sizes.debug_abbrev);
         let debug_info = place(debug_abbrev.address + sizes.debug_abbrev, sizes.debug_info);
         let debug_line = place(debug_info.address + sizes.debug_info, sizes.debug_line);
-        let reloc = place(debug_line.address + sizes.debug_line, 0);
+        let debug_loc = place(debug_line.address + sizes.debug_line, sizes.debug_loc);
+        let reloc = place(debug_loc.address + sizes.debug_loc, 0);
         Sections {
             text,
             data,
@@ -745,6 +749,7 @@ impl Sections {
             debug_abbrev,
             debug_info,
             debug_line,
+            debug_loc,
             headers,
         }
     }
@@ -1036,6 +1041,12 @@ impl<'a> Writer<'a> {
                 flags: DEBUG_FLAGS,
                 place: self.sections.debug_line,
                 content: self.program.debug.line.clone(),
+            },
+            Section {
+                name: ".debug_loc",
+                flags: DEBUG_FLAGS,
+                place: self.sections.debug_loc,
+                content: self.program.debug.loc.clone(),
             },
             Section {
                 name: ".reloc",

@@ -36,6 +36,9 @@ pub(super) struct Sections {
     pub abbrev: Vec<u8>,
     pub info: Vec<u8>,
     pub line: Vec<u8>,
+    /// `.debug_loc`: the location *lists* of the locals that were promoted to registers. A value in a register is
+    /// the variable only while it is live, so it needs a range and not just an address (`M11.4c`).
+    pub loc: Vec<u8>,
 }
 
 const DW_TAG_COMPILE_UNIT: u64 = 0x11;
@@ -75,6 +78,9 @@ const DW_OP_FBREG: u8 = 0x91;
 /// the encoder addresses locals from** - `Op::LoadLocal` is `[rsp + body_base + offset]` - so a debug location
 /// is the same arithmetic the code uses, with no second rule about where the frame begins that could drift.
 const DW_OP_BREG7: u8 = 0x77;
+/// `DW_OP_reg0` .. `DW_OP_reg31`: a value that is in a register. The register number is the low five bits of the
+/// opcode, so `rax` is `DW_OP_reg0` and `r15` is `DW_OP_reg15`.
+const DW_OP_REG0: u8 = 0x50;
 
 /// `DW_ATE_*`: how a debugger should read a scalar's bytes.
 pub(crate) const DW_ATE_ADDRESS: u8 = 0x01;
@@ -117,6 +123,25 @@ pub(crate) struct FunctionDebug {
     pub low_pc: u64,
     pub high_pc: u64,
     pub locals: Vec<LocalVariable>,
+    /// The locals `mem2reg` promoted, with the register the allocator gave them and the addresses their live
+    /// range spans. Empty where a value has no range or no home, because a location list must not describe
+    /// nothing (`M231` found that the allocator hands out homes for empty ranges too).
+    pub promoted: Vec<PromotedVariable>,
+}
+
+/// A local that lives in a register over a stretch of the function - one entry of a location list.
+#[derive(Debug, Clone)]
+pub(crate) struct PromotedVariable {
+    pub name: String,
+    pub type_label: String,
+    pub size: u8,
+    pub encoding: u8,
+    /// `DW_OP_reg`'s operand: the debug register number, which for a general register is `Reg(n)` in this back
+    /// end and `DW_OP_reg0` + n in DWARF. An XMM register needs `DW_OP_regx` and is skipped for now.
+    pub register: u8,
+    /// The addresses the range spans: `[start, end)`, both real code offsets.
+    pub start: u64,
+    pub end: u64,
 }
 
 /// One local: what to call it, how to print it, and where in the frame it sits.
@@ -218,10 +243,12 @@ pub(super) fn sections(
     globals: &[(&GlobalVariable, u64)],
     functions: &[FunctionDebug],
 ) -> Sections {
+    let mut loc = Vec::new();
     Sections {
         abbrev: abbrev(),
-        info: info(unit_name, low_pc, high_pc, globals, functions),
+        info: info(unit_name, low_pc, high_pc, globals, functions, &mut loc),
         line: line_program(files, lines, high_pc),
+        loc,
     }
 }
 
@@ -292,6 +319,19 @@ fn abbrev() -> Vec<u8> {
             (AT_FRAME_BASE, FORM_EXPRLOC),
         ],
     );
+    // 5: the same object with a location *list* - `DW_AT_location` is an offset into `.debug_loc` rather than an
+    // expression, which is what lets a value move between registers as the function runs.
+    declaration(
+        &mut bytes,
+        5,
+        DW_TAG_VARIABLE,
+        false,
+        &[
+            (AT_NAME, FORM_STRING),
+            (AT_TYPE, FORM_REF4),
+            (AT_LOCATION, FORM_SEC_OFFSET),
+        ],
+    );
     varint(&mut bytes, 0); // no more abbreviations
                            // **Padded to four bytes inside the section, not in the file.** An abbreviation table ends at its zero
                            // code, so trailing zeros are another empty table - legal, and ignored. `llvm-dwarfdump` treated a
@@ -338,6 +378,7 @@ fn info(
     high_pc: u64,
     globals: &[(&GlobalVariable, u64)],
     functions: &[FunctionDebug],
+    loc: &mut Vec<u8>,
 ) -> Vec<u8> {
     let mut body = Vec::new();
     varint(&mut body, 1); // the compile unit's own abbreviation
@@ -360,6 +401,11 @@ fn info(
         }
     }
     for function in functions {
+        for local in &function.promoted {
+            if !types.iter().any(|(label, _, _)| *label == local.type_label) {
+                types.push((&local.type_label, local.encoding, local.size));
+            }
+        }
         for local in &function.locals {
             if !types.iter().any(|(label, _, _)| *label == local.type_label) {
                 types.push((&local.type_label, local.encoding, local.size));
@@ -414,6 +460,25 @@ fn info(
             signed(&mut expression, local.frame_offset);
             varint(&mut body, expression.len() as u64);
             body.extend_from_slice(&expression);
+        }
+        // **The promoted ones come last, and their location is a list.** `DW_AT_location` with
+        // `DW_FORM_sec_offset` names an offset into `.debug_loc`, where one entry says "from this address to that
+        // one, in this register" and a zero pair ends the list (`M11.4c`).
+        for local in &function.promoted {
+            varint(&mut body, 5);
+            text(&mut body, &local.name);
+            let index = types
+                .iter()
+                .position(|(label, _, _)| *label == local.type_label)
+                .expect("the type was collected above");
+            body.extend_from_slice(&offset_of[index].to_le_bytes());
+            body.extend_from_slice(&(loc.len() as u32).to_le_bytes());
+            loc.extend_from_slice(&local.start.to_le_bytes());
+            loc.extend_from_slice(&local.end.to_le_bytes());
+            loc.push(2); // the expression: an opcode and its register
+            loc.push(DW_OP_REG0 + local.register);
+            loc.extend_from_slice(&0u64.to_le_bytes()); // the terminator's addresses
+            loc.extend_from_slice(&0u64.to_le_bytes());
         }
         varint(&mut body, 0); // end of the function's children
     }
@@ -672,6 +737,7 @@ mod tests {
                 encoding: DW_ATE_SIGNED,
                 frame_offset: -8,
             }],
+            promoted: Vec::new(),
         };
         let info = sections(
             "t.c",
@@ -733,6 +799,56 @@ mod tests {
             &[0, 0],
             "both child lists are closed"
         );
+    }
+
+    #[test]
+    fn a_promoted_local_is_a_location_list_of_one_range() {
+        // **The shape `11.4c` will fill**: a variable that lives in a register over a stretch gets an offset into
+        // `.debug_loc`, and the list says "from this address to that one, in this register" with a zero pair to
+        // end it. Written here because a path no caller reaches yet is a path nothing checks - the lesson of
+        // `M226`'s review, applied before the caller exists rather than after.
+        let function = FunctionDebug {
+            name: "f".to_owned(),
+            low_pc: 0x1000,
+            high_pc: 0x1010,
+            locals: Vec::new(),
+            promoted: vec![PromotedVariable {
+                name: "x".to_owned(),
+                type_label: "int".to_owned(),
+                size: 4,
+                encoding: DW_ATE_SIGNED,
+                register: 3, // `rbx`
+                start: 0x1004,
+                end: 0x100c,
+            }],
+        };
+        let sections = sections(
+            "t.c",
+            &["t.c".to_owned()],
+            &[],
+            0x1000,
+            0x1010,
+            &[],
+            &[function],
+        );
+        // The variable's DIE: code 5, its name, its type, and an offset into `.debug_loc`.
+        let info = &sections.info;
+        let x_at = info
+            .windows(2)
+            .position(|window| window == b"x\0")
+            .expect("the variable's name");
+        assert_eq!(info[x_at - 1], 5, "the list-carrying abbreviation");
+        let after_type = x_at + 2 + 4; // the name, then the four-byte type reference
+        let offset = u32::from_le_bytes(info[after_type..after_type + 4].try_into().unwrap());
+        assert_eq!(offset, 0, "the list starts at the section's beginning");
+        // The list itself: the range, an expression, and the terminator.
+        let loc = &sections.loc;
+        assert_eq!(&loc[0..8], &0x1004u64.to_le_bytes(), "the range's start");
+        assert_eq!(&loc[8..16], &0x100cu64.to_le_bytes(), "its end");
+        assert_eq!(loc[16], 2, "the expression's length");
+        assert_eq!(loc[17], DW_OP_REG0 + 3, "`rbx` is `DW_OP_reg3`");
+        assert_eq!(&loc[18..26], &[0; 8], "and a zero start ends the list");
+        assert_eq!(&loc[26..34], &[0; 8], "with a zero end");
     }
 
     #[test]

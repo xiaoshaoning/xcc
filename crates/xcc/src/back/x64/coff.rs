@@ -304,6 +304,9 @@ pub(crate) fn assemble(
                 name: function.name.clone(),
                 low_pc: u64::from(start),
                 high_pc: u64::from(start) + encoded.code.len() as u64,
+                // The promoted ones need the allocator's answer for each value, which this writer has: the
+                // allocation and the encoder's offsets are both in hand here (`M11.4c`).
+                promoted: Vec::new(),
                 locals: function
                     .locals
                     .iter()
@@ -605,6 +608,7 @@ fn write_object(image: &Image, files: &[crate::source::SourceFile], debug_info: 
             (".debug_abbrev", sections_out.abbrev),
             (".debug_info", sections_out.info),
             (".debug_line", sections_out.line),
+            (".debug_loc", sections_out.loc),
         ] {
             sections.push(SectionOut {
                 name,
