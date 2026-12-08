@@ -112,6 +112,25 @@ fn lower_function(
         outgoing_slots: outgoing_slots as u32,
         param_count: func.params().len(),
         makes_call,
+        // **The promoted locals, resolved to their virtual registers.** `mem2reg` recorded which value a
+        // one-store local became; where that value lives is the allocator's answer, and how far it is live is
+        // its range. Both arrive later, so this is just the name-to-register link (`11.4c`).
+        promoted: func
+            .variables
+            .iter()
+            .filter_map(|variable| {
+                let value = *lowerer.regs.get(variable.value.0 as usize)?.as_ref()?;
+                let (encoding, width) =
+                    dwarf::encoding_of(types, variable.ty).unwrap_or((dwarf::DW_ATE_ADDRESS, 8));
+                Some(super::PromotedLocal {
+                    name: names.resolve(variable.name).to_owned(),
+                    type_label: types.describe_with(variable.ty, names),
+                    size: width,
+                    encoding,
+                    value,
+                })
+            })
+            .collect(),
         blocks: lowerer.blocks,
         dynamic_stack: lowerer.dynamic_stack,
         locals: lowerer.locals,

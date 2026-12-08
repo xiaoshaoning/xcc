@@ -271,7 +271,6 @@ pub(crate) fn assemble(
     for function in functions {
         let allocation = regalloc::allocate(function);
         let encoded = encode::function(function, &allocation);
-        allocations.push(allocation);
         placed.push(Placed {
             name: function.name.clone(),
             external: function.external,
@@ -304,9 +303,47 @@ pub(crate) fn assemble(
                 name: function.name.clone(),
                 low_pc: u64::from(start),
                 high_pc: u64::from(start) + encoded.code.len() as u64,
-                // The promoted ones need the allocator's answer for each value, which this writer has: the
-                // allocation and the encoder's offsets are both in hand here (`M11.4c`).
-                promoted: Vec::new(),
+                // **The promoted ones, with the allocator's answer for each value.** A value's home says which
+                // register it is in; its range says over which operations; `Encoded::lines` turns an operation
+                // index into an address, one entry per operation (`M11.4c`).
+                promoted: function
+                    .promoted
+                    .iter()
+                    .filter_map(|local| {
+                        // Only a register, for now: a spilled value lives in a frame slot for its whole life and
+                        // would be a single `DW_OP_fbreg`, which is a second form rather than a list.
+                        let Some(regalloc::Location::Register(register)) =
+                            allocation.live_location(local.value)
+                        else {
+                            return None;
+                        };
+                        let (start, end) =
+                            allocation.ranges.get(local.value.0 as usize).copied()??;
+                        // **An empty range is dropped**, not emitted: M231 found that the allocator hands out
+                        // homes for values with no live extent, and a zero-length list entry would tell a
+                        // debugger a variable was in a register for no time at all.
+                        if start >= end {
+                            return None;
+                        }
+                        let address = |index: usize| -> u64 {
+                            encoded
+                                .lines
+                                .get(index)
+                                .map_or(encoded.code.len() as u64, |(at, _)| u64::from(*at))
+                        };
+                        Some(dwarf::PromotedVariable {
+                            name: local.name.clone(),
+                            type_label: local.type_label.clone(),
+                            size: local.size,
+                            encoding: local.encoding,
+                            register: register.0,
+                            // The range is `[start, end)` in operation positions; the address of an operation is
+                            // where its first byte goes, and the end of the last one is where the next begins.
+                            start: address(start),
+                            end: address(end),
+                        })
+                    })
+                    .collect(),
                 locals: function
                     .locals
                     .iter()
@@ -317,6 +354,9 @@ pub(crate) fn assemble(
                     .collect(),
             });
         }
+        // **Outside the `dynamic_stack` check**: that block decides whether the *debug information* describes a
+        // function, and an allocation is what `--explain` reads for every function there is.
+        allocations.push(allocation);
         text.extend_from_slice(&encoded.code);
     }
     encode::report_copies();
@@ -608,7 +648,7 @@ fn write_object(image: &Image, files: &[crate::source::SourceFile], debug_info: 
             (".debug_abbrev", sections_out.abbrev),
             (".debug_info", sections_out.info),
             (".debug_line", sections_out.line),
-            (".debug_loc", sections_out.loc),
+            (".debug_loclists", sections_out.loc),
         ] {
             sections.push(SectionOut {
                 name,

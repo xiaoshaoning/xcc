@@ -81,6 +81,15 @@ const DW_OP_BREG7: u8 = 0x77;
 /// `DW_OP_reg0` .. `DW_OP_reg31`: a value that is in a register. The register number is the low five bits of the
 /// opcode, so `rax` is `DW_OP_reg0` and `r15` is `DW_OP_reg15`.
 const DW_OP_REG0: u8 = 0x50;
+/// `DW_UT_compile`: the unit type a version-5 header names before its address size.
+const DW_UT_COMPILE: u8 = 0x01;
+/// `DW_LLE_start_end` and `DW_LLE_end_of_list`: a location list entry bounded by two addresses, and its end.
+///
+/// **0x07, not 0x05**: `0x05` is `DW_LLE_default_location`, which takes only an expression - so a list written
+/// with 0x05 and two addresses is read as an *empty default* and the addresses become the next entry's kinds. That
+/// mistake made the constructed control pass while encoding nothing (`M236`).
+const DW_LLE_START_END: u8 = 0x07;
+const DW_LLE_END_OF_LIST: u8 = 0x00;
 
 /// **The DWARF x86-64 register number for a register named by its x86-64 *encoding* number**, or `None` for a
 /// register DWARF does not number as a general one.
@@ -267,12 +276,23 @@ pub(super) fn sections(
     functions: &[FunctionDebug],
 ) -> Sections {
     let mut loc = Vec::new();
-    Sections {
+    // The section's header: unit length (filled below), version, address size, segment size, and **no offset
+    // table** - the lists are addressed absolutely, which is what this reader accepts.
+    loc.extend_from_slice(&0u32.to_le_bytes()); // the length, patched at the end
+    loc.extend_from_slice(&5u16.to_le_bytes());
+    loc.push(8); // address size
+    loc.push(0); // segment selector size
+    loc.extend_from_slice(&0u32.to_le_bytes()); // offset-entry count: none
+    let mut sections = Sections {
         abbrev: abbrev(),
         info: info(unit_name, low_pc, high_pc, globals, functions, &mut loc),
         line: line_program(files, lines, high_pc),
         loc,
-    }
+    };
+    // The unit length counts everything after itself, as everywhere in DWARF.
+    let length = (sections.loc.len() - 4) as u32;
+    sections.loc[0..4].copy_from_slice(&length.to_le_bytes());
+    sections
 }
 
 /// One abbreviation: a compile unit with no children, four attributes.
@@ -437,7 +457,10 @@ fn info(
     } // **`DW_AT_type` is an offset from the unit's start**, and a DIE's offset is where its abbreviation code
       // stands: eleven bytes of header, then everything the body already holds. So the offsets are recorded as
       // the body grows rather than computed from sizes that change.
-    const HEADER: u32 = 11; // the length, the version, the abbreviation offset, the address size
+      // The length, the version, **the unit type** (version 5 has one), the address size and the abbreviation
+      // offset - twelve bytes, not the eleven a version-4 unit had, which is what made every `DW_AT_type` in this
+      // unit one byte short after the header changed (`M236`).
+    const HEADER: u32 = 12;
     let mut offset_of: Vec<u32> = Vec::new();
     for (label, encoding, size) in &types {
         offset_of.push(HEADER + body.len() as u32);
@@ -488,6 +511,13 @@ fn info(
         // `DW_FORM_sec_offset` names an offset into `.debug_loc`, where one entry says "from this address to that
         // one, in this register" and a zero pair ends the list (`M11.4c`).
         for local in &function.promoted {
+            // **The register is resolved before anything is written.** The first version wrote the list's two
+            // addresses and *then* discovered the register had no DWARF number, and the `continue` left an
+            // unterminated list in the section - which is one reader error per such variable, 57 of them on a
+            // program with a CRT (`M235`).
+            let Some(register) = dwarf_register(local.register) else {
+                continue;
+            };
             varint(&mut body, 5);
             text(&mut body, &local.name);
             let index = types
@@ -495,16 +525,27 @@ fn info(
                 .position(|(label, _, _)| *label == local.type_label)
                 .expect("the type was collected above");
             body.extend_from_slice(&offset_of[index].to_le_bytes());
+            if std::env::var("XCC_LOC").is_ok() {
+                eprintln!(
+                    "LOC DIE {} offset {} (section {} bytes before)",
+                    local.name,
+                    loc.len(),
+                    loc.len()
+                );
+            }
+            // **DWARF 5, and the offset is absolute in the section** - a constructed control showed this
+            // reader wants exactly that: `.debug_loc` in a version-4 unit is not implemented for COFF at all,
+            // while a `.debug_loclists` list addressed this way is accepted (`M236`).
             body.extend_from_slice(&(loc.len() as u32).to_le_bytes());
+            loc.push(DW_LLE_START_END);
             loc.extend_from_slice(&local.start.to_le_bytes());
             loc.extend_from_slice(&local.end.to_le_bytes());
-            let Some(register) = dwarf_register(local.register) else {
-                continue; // an XMM register, which this list cannot name yet
-            };
-            loc.push(2); // the expression: an opcode and its register
+            // **One byte of expression**: `DW_OP_reg0` + n carries its register in the opcode and has no operand.
+            // Declaring two read the terminator as part of the expression and left the list unterminated - the
+            // same off-by-one the constructed control had (`M236`).
+            loc.push(1);
             loc.push(DW_OP_REG0 + register);
-            loc.extend_from_slice(&0u64.to_le_bytes()); // the terminator's addresses
-            loc.extend_from_slice(&0u64.to_le_bytes());
+            loc.push(DW_LLE_END_OF_LIST);
         }
         varint(&mut body, 0); // end of the function's children
     }
@@ -513,11 +554,14 @@ fn info(
     let mut bytes = Vec::new();
     // **The seven bytes of header that follow the length are inside it** (DWARF 2.2.2). Writing `body.len()`
     // left the unit three bytes short of its contents and a reader found a second unit (`M221`).
-    let counted = body.len() + 2 + 4 + 1;
+    // **A version-5 unit header is not a version-4 one**: the unit *type* comes before the address size, and a
+    // reader that found version 4's layout here said "the unit type encoding is not valid" (`M236`).
+    let counted = body.len() + 2 + 1 + 1 + 4;
     bytes.extend_from_slice(&(counted as u32).to_le_bytes());
-    bytes.extend_from_slice(&4u16.to_le_bytes()); // DWARF version 4
-    bytes.extend_from_slice(&0u32.to_le_bytes()); // abbreviation table offset
+    bytes.extend_from_slice(&5u16.to_le_bytes()); // DWARF version 5
+    bytes.push(DW_UT_COMPILE);
     bytes.push(8); // address size
+    bytes.extend_from_slice(&0u32.to_le_bytes()); // abbreviation table offset
     bytes.extend_from_slice(&body);
     bytes
 }
@@ -649,11 +693,17 @@ mod tests {
         );
         // Header: version, abbreviation offset, address size. Then the abbreviation code, the name
         // ("t.c" and its NUL), `stmt_list`, `low_pc`, `high_pc`.
-        assert_eq!(&info[4..6], &[4, 0], "version 4");
-        assert_eq!(&info[10..11], &[8], "address size");
-        assert_eq!(&info[11..12], &[1], "abbreviation code 1");
-        assert_eq!(&info[12..16], b"t.c\0");
-        let stmt_list_at = 16;
+        // **Version 5, and its header has a byte version 4 did not**: the unit type stands between the version
+        // and the address size, which is why the offsets below moved by one (`M236`).
+        assert_eq!(&info[4..6], &[5, 0], "version 5");
+        assert_eq!(
+            info[6], DW_UT_COMPILE,
+            "a compile unit, named by the unit type"
+        );
+        assert_eq!(info[7], 8, "address size");
+        assert_eq!(&info[12..13], &[1], "abbreviation code 1");
+        assert_eq!(&info[13..17], b"t.c\0");
+        let stmt_list_at = 17;
         assert_eq!(&info[stmt_list_at..stmt_list_at + 4], &[0, 0, 0, 0]);
         let low_pc_at = stmt_list_at + 4;
         assert_eq!(&info[low_pc_at..low_pc_at + 8], &[0; 8]);
@@ -868,20 +918,39 @@ mod tests {
             .expect("the variable's name");
         assert_eq!(info[x_at - 1], 5, "the list-carrying abbreviation");
         let after_type = x_at + 2 + 4; // the name, then the four-byte type reference
+                                       // **The list starts after the section's own header** - twelve bytes: length, version 5, address size,
+                                       // segment size, offset-entry count - and the DIE names it absolutely, which is the convention this
+                                       // reader accepts (`M236`).
         let offset = u32::from_le_bytes(info[after_type..after_type + 4].try_into().unwrap());
-        assert_eq!(offset, 0, "the list starts at the section's beginning");
-        // The list itself: the range, an expression, and the terminator.
+        assert_eq!(offset, 12, "the first list starts after the header");
         let loc = &sections.loc;
-        assert_eq!(&loc[0..8], &0x1004u64.to_le_bytes(), "the range's start");
-        assert_eq!(&loc[8..16], &0x100cu64.to_le_bytes(), "its end");
-        assert_eq!(loc[16], 2, "the expression's length");
+        assert_eq!(&loc[4..6], &[5, 0], "the section says DWARF 5");
+        let at = offset as usize;
         assert_eq!(
-            loc[17],
+            loc[at], DW_LLE_START_END,
+            "an entry bounded by two addresses"
+        );
+        assert_eq!(
+            &loc[at + 1..at + 9],
+            &0x1004u64.to_le_bytes(),
+            "the range's start"
+        );
+        assert_eq!(&loc[at + 9..at + 17], &0x100cu64.to_le_bytes(), "its end");
+        assert_eq!(
+            loc[at + 17],
+            1,
+            "the expression is one byte: `DW_OP_reg0 + n` has no operand"
+        );
+        assert_eq!(
+            loc[at + 18],
             DW_OP_REG0 + 2,
             "`rcx` is DWARF's register 2, though its x86-64 encoding number is 1"
         );
-        assert_eq!(&loc[18..26], &[0; 8], "and a zero start ends the list");
-        assert_eq!(&loc[26..34], &[0; 8], "with a zero end");
+        assert_eq!(
+            loc[at + 19],
+            DW_LLE_END_OF_LIST,
+            "and a zero kind ends the list"
+        );
     }
 
     #[test]

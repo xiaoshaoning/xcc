@@ -550,6 +550,19 @@ impl<'a> Program<'a> {
                     .map(move |function| dwarf::FunctionDebug {
                         low_pc: base + function.low_pc,
                         high_pc: base + function.high_pc,
+                        // **The promoted locals move with their function.** Their ranges were recorded from the
+                        // function's own first byte, so the same sum that moves `low_pc` moves them - and the
+                        // first version moved only `low_pc`, leaving 57 location lists describing addresses the
+                        // loader never uses (`M235`).
+                        promoted: function
+                            .promoted
+                            .iter()
+                            .map(|local| dwarf::PromotedVariable {
+                                start: base + function.low_pc + local.start,
+                                end: base + function.low_pc + local.end,
+                                ..local.clone()
+                            })
+                            .collect(),
                         ..function.clone()
                     })
             })
@@ -1043,7 +1056,7 @@ impl<'a> Writer<'a> {
                 content: self.program.debug.line.clone(),
             },
             Section {
-                name: ".debug_loc",
+                name: ".debug_loclists",
                 flags: DEBUG_FLAGS,
                 place: self.sections.debug_loc,
                 content: self.program.debug.loc.clone(),

@@ -709,6 +709,10 @@ pub(crate) struct MachineFunction {
     /// The locals that stayed in the frame, for the debug information: name, type and **frame offset**, which
     /// the encoder adds `body_base` to because that depends on which registers the allocator saved (`M11.4b`).
     pub locals: Vec<dwarf::LocalVariable>,
+    /// The locals `mem2reg` promoted, for the debug information: name, type and the value they became. The
+    /// register and the range are the allocator's answer, so they are added when the function is encoded - this
+    /// is the C-level fact and the value, nothing more (`11.4c`).
+    pub promoted: Vec<PromotedLocal>,
     /// The blocks, in layout order.
     pub blocks: Vec<MachineBlock>,
 }
@@ -742,6 +746,17 @@ fn described_globals(
             })
         })
         .collect()
+}
+
+/// One local that became a value, before the allocator says where that value lives.
+#[derive(Debug, Clone)]
+pub struct PromotedLocal {
+    pub name: String,
+    pub type_label: String,
+    pub size: u8,
+    pub encoding: u8,
+    /// The virtual register the value was lowered to: `regalloc` knows its home and its range.
+    pub value: VReg,
 }
 
 /// Lower a whole translation unit to a COFF object, or say what is not lowered - and, when asked,
@@ -1002,6 +1017,7 @@ mod tests {
             variadic: false,
             dynamic_stack: false,
             locals: Vec::new(),
+            promoted: Vec::new(),
             blocks: vec![block],
         };
         let allocation = regalloc::allocate(&func);
@@ -1052,6 +1068,7 @@ mod tests {
             variadic: false,
             dynamic_stack: false,
             locals: Vec::new(),
+            promoted: Vec::new(),
             blocks: vec![block],
         }
     }
@@ -1138,6 +1155,7 @@ mod tests {
                 variadic: false,
                 dynamic_stack: false,
                 locals: Vec::new(),
+                promoted: Vec::new(),
                 blocks: vec![block],
             };
             let encoded = encode::function(&func, &regalloc::allocate(&func));
@@ -1193,6 +1211,7 @@ mod tests {
             variadic: false,
             dynamic_stack: false,
             locals: Vec::new(),
+            promoted: Vec::new(),
             blocks: vec![block],
         };
         let encoded = encode::function(&func, &regalloc::allocate(&func));

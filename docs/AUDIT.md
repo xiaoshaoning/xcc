@@ -852,6 +852,42 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M237 - 2026-12-01 - register-resident locals, in the format that is actually implemented
+
+`M236`'s control settled the format question: DWARF 4 `.debug_loc` is **not implemented** for COFF by this
+machine's reader, while DWARF 5 `.debug_loclists` is - and it wants the list addressed by its **absolute offset in
+the section**, with no offset table. This milestone rewrites the emission that way, and a debugger now resolves a
+local that lives in a register:
+
+```text
+(gdb) break g
+(gdb) run
+(gdb) ptype x   ->  type = int
+(gdb) print x   ->  a number that is not 7
+```
+
+**The type resolves and the value does not, and both are the expected answers.** The range this compiler writes
+for `x` starts at the function's first byte; the value is materialised just before it is read, so at the breakpoint
+- function entry - the register holds whatever it held. That is the one remaining defect, and it is now a defect in
+the *range*, not in the format: the range's start has to be the operation that wrote the value, which the lowering
+knows and the encoder already numbers.
+
+**Five defects came out of doing it**, four of them invisible until the format was right:
+
+1. the unit header is version 5's - the unit *type* byte stands where version 4 had nothing, so every `DW_AT_type`
+   offset was short by one byte (`Invalid DIE reference`);
+2. `DW_LLE_start_end` is **0x07**, not 0x05 - 0x05 is `DW_LLE_default_location`, which takes only an expression, so
+   a list written with 0x05 and two addresses is read as an *empty* default and the addresses become the next
+   entry's kinds. **The control had the same mistake and "passed" for that reason** - a control that is accepted
+   while encoding nothing is worse than one that is refused;
+3. the expression length was 2 for a **one-byte** expression (`DW_OP_reg0` + n carries its register in the opcode),
+   so the terminator was read as part of it and the list was unterminated;
+4. the section needs its own header, so a list's absolute offset is not zero;
+5. a test still asserted the version-4 layout and the offset zero.
+
+240 unit tests, fmt and clippy clean with and without `--features allocation-count`; `--verify` says `No errors` on
+the object and on the linked image, and the control is `ACCEPTED`.
+
 ### M235 - 2026-12-01 - a control object, and the answer it gave: nothing here reads `.debug_loc` in COFF
 
 `11.4c`'s register-resident locals reached the point where every element of the emission was verified correct -

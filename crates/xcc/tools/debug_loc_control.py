@@ -34,7 +34,7 @@ DW_TAG_VARIABLE = 0x34
 AT_NAME, AT_LOW_PC, AT_HIGH_PC, AT_LOCATION = 0x03, 0x11, 0x12, 0x02
 AT_LOCLISTS_BASE = 0x8C
 DW_UT_COMPILE = 0x01
-DW_LLE_START_END = 0x05
+DW_LLE_START_END = 0x07
 DW_LLE_END_OF_LIST = 0x00
 FORM_STRING, FORM_ADDR, FORM_DATA8, FORM_SEC_OFFSET = 0x08, 0x01, 0x07, 0x17
 DW_OP_REG0 = 0x50
@@ -126,7 +126,8 @@ def loclists_sections():
         abbrev += b"\x00"
 
     # The list, at offset 12 in `.debug_loclists` (after the header, with no offset table).
-    expression = bytes([2, DW_OP_REG0])
+    # **One byte**: `DW_OP_reg0` has no operand, so a length of two swallows the terminator.
+    expression = bytes([1, DW_OP_REG0])
     entry = bytes([DW_LLE_START_END]) + struct.pack("<Q", 0) + struct.pack("<Q", 6) + expression
     list_bytes = entry + bytes([DW_LLE_END_OF_LIST])
     header = struct.pack("<H", 5) + bytes([8, 0]) + struct.pack("<I", 0)
