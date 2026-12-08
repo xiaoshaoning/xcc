@@ -879,6 +879,18 @@ clean with and without `--features allocation-count`.
 **Still open, and unchanged by this**: the range a located variable gets opens at the *defining* operation, so a
 breakpoint at function entry reads a register the definition has not written yet (`M238`).
 
+**And the review found that this traded one dishonesty for another.** A value the allocator **spilled** lives in a
+frame slot - a debugger can read it perfectly well - and the new code describes it as an *empty list*, which gdb
+prints as `optimized out`. Before this milestone such a local had no DIE at all, which was wrong differently; now it
+has a DIE that says the wrong thing about a value that is available. The fix is one match arm rather than a
+mechanism: `Location::Spill(offset)` is the same `DW_OP_fbreg(body_base + offset)` expression the frame-resident
+locals already carry, so a spilled local belongs in `FunctionDebug::locals`, not in `promoted`. `M239`'s rule - an
+absent location is not an absent variable - needs the third case to be honest too: **a present location must not be
+reported absent.**
+
+The change was reverted rather than finished under time pressure: `coff.rs` has been reflowed by `cargo fmt`, and a
+rewrite of that block by hand with the caller unread is the mistake that emptied a file earlier in this arc.
+
 ### M238 - 2026-12-01 - the range should open after the definition, and two things the probes cannot show
 
 `M237` left one defect: a location list names a variable from the **defining** operation's own address, where a
