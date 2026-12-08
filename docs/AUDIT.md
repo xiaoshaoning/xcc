@@ -879,7 +879,20 @@ clean with and without `--features allocation-count`.
 **Still open, and unchanged by this**: the range a located variable gets opens at the *defining* operation, so a
 breakpoint at function entry reads a register the definition has not written yet (`M238`).
 
-**And the review found that this traded one dishonesty for another.** A value the allocator **spilled** lives in a
+**And the review's finding was then measured, and it was wrong.** The review said a spilled value "lives in a frame
+slot and a debugger can read it perfectly well", so describing it as an empty list was "one dishonesty for another".
+The probe says otherwise. With nine spilled locals in one function, mapping `Location::Spill(offset)` to
+`DW_OP_fbreg(body_base + frame_bytes + offset)` - the address the encoder uses for a spill - produces **`print v19` =
+63 where the variable is 20**. The slot does not hold the variable at an arbitrary program counter: `Spill` is the
+value's *home*, and the encoder moves it in and out around its uses, so at most points the bytes in that slot are
+stale.
+
+So **the empty list was the honest answer**, and the review would have replaced "not available" with a plausible
+wrong number - which is the one thing a location list must never do. `M239` stands unchanged, and the reason is
+recorded here so the third case is not re-argued: *a spilled value is in the frame, but only between a store and
+the next load, and describing it needs the per-use ranges that register values need too.*
+
+**The review of this milestone found that it traded one dishonesty for another.** A value the allocator **spilled** lives in a
 frame slot - a debugger can read it perfectly well - and the new code describes it as an *empty list*, which gdb
 prints as `optimized out`. Before this milestone such a local had no DIE at all, which was wrong differently; now it
 has a DIE that says the wrong thing about a value that is available. The fix is one match arm rather than a
