@@ -1266,6 +1266,59 @@ mod tests {
     /// a frame slot, and one the allocator never gave a place - the last keeps its `v<n>` rather than
     /// naming `locations`' filler entry, which would be a register that is not there.
     #[test]
+    fn every_live_value_carries_its_range_and_every_operation_its_offset() {
+        // **The arithmetic `M11.4c` will depend on, pinned before anything depends on it.** A variable's
+        // location list is (operation range -> register), so two things must hold: a value with a home has a
+        // range, and the encoder records one code offset per operation in the same flat order. An index that
+        // agreed by accident would produce location lists that are wrong by a block.
+        let func = a_leaf_with_a_shift();
+        let operations: usize = func.blocks.iter().map(|block| block.ops.len()).sum();
+        let allocation = regalloc::allocate(&func);
+        let mut empty = 0;
+        for (value, covered) in allocation.covered.iter().enumerate() {
+            match (covered, allocation.ranges.get(value).copied().flatten()) {
+                (true, Some((start, end))) => {
+                    // **An empty range is legal and real**: the parameter of this two-operation function has
+                    // `0..0`, because it is defined where it is read and the allocator gives it a home anyway.
+                    // So the *writer* has to drop those entries - an empty one tells a debugger a variable was
+                    // in a register for no time at all - and it is this test's job to say they exist.
+                    if start == end {
+                        empty += 1;
+                    }
+                    assert!(
+                        start <= end,
+                        "value {value}'s range {start}..{end} runs backwards"
+                    );
+                    assert!(
+                        end <= operations + func.blocks.len(),
+                        "value {value}'s range {start}..{end} is outside the {operations} operations"
+                    );
+                }
+                (true, None) => panic!("value {value} has a home and no range"),
+                (false, Some(_)) => panic!("value {value} has a range and no home"),
+                (false, None) => {}
+            }
+        }
+        eprintln!(
+            "regalloc: {operations} operations, {empty} value(s) with an empty range - the writer must \
+             drop those"
+        );
+        // And the encoder's map: one offset per operation, never decreasing, because an operation that
+        // emits nothing shares its address with the next (`M229`'s hazard).
+        let encoded = encode::function(&func, &allocation);
+        assert_eq!(
+            encoded.lines.len(),
+            operations,
+            "one line entry per operation is what makes an operation index an address"
+        );
+        let offsets: Vec<u32> = encoded.lines.iter().map(|(at, _)| *at).collect();
+        assert!(
+            offsets.windows(2).all(|pair| pair[0] <= pair[1]),
+            "code offsets must not go backwards: {offsets:?}"
+        );
+    }
+
+    #[test]
     fn an_operation_is_listed_with_where_the_allocator_put_its_values() {
         let allocation = regalloc::Allocation {
             locations: vec![
@@ -1274,6 +1327,7 @@ mod tests {
                 regalloc::Location::Register(regalloc::Reg::RAX),
             ],
             covered: vec![true, true, false],
+            ranges: vec![Some((0, 4)), Some((1, 9)), None],
             saved: Vec::new(),
             saved_floats: Vec::new(),
             spill_bytes: 16,

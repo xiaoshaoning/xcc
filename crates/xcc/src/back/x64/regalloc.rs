@@ -128,6 +128,16 @@ pub(crate) struct Allocation {
     pub locations: Vec<Location>,
     /// Whether each value has a live range at all: `locations` is meaningless where this is false.
     pub covered: Vec<bool>,
+    /// **Where each value's live range starts and ends**, in operation positions - the same index space as
+    /// `MachineBlock::ops` walked block by block, which is also the order `Encoded::lines` records one code
+    /// offset per operation in. `None` where the value has no range, like [`Self::covered`].
+    ///
+    /// A debugger needs this and not just the home: a value in a register is the variable only while it is
+    /// live, and describing it before its definition is describing a register nothing has written (`M11.4c`).
+    // **Read only by the test that pins the arithmetic, until the writer that needs it lands.** The allow
+    // goes with the milestone: a debug location list is built from this and nothing else (`M11.4c`).
+    #[allow(dead_code)]
+    pub ranges: Vec<Option<(usize, usize)>>,
     /// The callee-saved general registers used, in the order the prologue saves them.
     pub saved: Vec<Reg>,
     /// The callee-saved XMM registers used, likewise: only these survive a call.
@@ -412,6 +422,9 @@ pub(crate) fn allocate(func: &MachineFunction) -> Allocation {
     Allocation {
         locations,
         covered,
+        // The bounds are already kept per value (`Positions::intervals_of`), so this is the same fact
+        // `covered` is computed from - exposed rather than recomputed.
+        ranges: positions.intervals_of.clone(),
         saved,
         saved_floats,
         spill_bytes: spills * 8,
