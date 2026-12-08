@@ -828,18 +828,19 @@ what `len()` meant.
   the cost the `M232` review had just removed from the instrument, reintroduced for real information - but the
   information is *off by default*, so the default build pays for data nobody asked for. **The first version of
   this paragraph said "the allocation ratchet has not moved", and that was false**: the ratchet runs in debug and
-  it does see this. `XCC_RATCHET=1`, against the previous readings -
+  it does see this. The second version compared against the *last recorded readings* and attributed the whole
+  difference to this change, which was wrong twice over - the readings were several milestones old. Measured
+  properly, by turning the collection off and asking again:
 
-  | shape | before | after |
-  |---|---|---|
-  | `compile` (three lines) | 551 | **560** |
-  | `many` (thirty blocks) | 6 128 | **6 167** |
-  | `long` (two hundred statements) | 7 268 | **7 277** |
+  | shape | collection off | on | this change's cost |
+  |---|---|---|---|
+  | `compile` (three lines) | 559 | **560** | **+1** |
+  | `many` (thirty blocks) | 6 167 | 6 167 | **0** |
+  | `long` (two hundred statements) | 7 277 | 7 277 | **0** |
 
-  - nine to thirty-nine allocations, which is one map per function plus its growth, and small against
-  `sqlite3.c`'s 8 603 named slots across some four thousand functions. So the cost is real, measured, and not
-  worth a `-g` flag threaded through the passes; the ceilings stay where they are because the count grew, not
-  shrank.
+  One map, allocated once per function where there is a named local at all. The drift from 551 and 6 128 to
+  today's readings belongs to earlier milestones and is **not** attributed here, because nothing measured it per
+  change: a baseline taken from history turns every later change into a suspect.
 - **A recorded value can be deleted by a later pass.** `fold` and `dce` run after `mem2reg`, and a `VariableDebug`
   naming a value whose instruction they removed would be a dangling reference. It is contained rather than fixed:
   the writer already asks the allocator whether a value has a live range (`live_location`), and a value with no
