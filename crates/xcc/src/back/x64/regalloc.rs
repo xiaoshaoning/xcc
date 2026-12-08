@@ -126,9 +126,8 @@ pub(crate) struct Allocation {
     /// a function whose only use is the call that names it - has no interval, so its entry here is
     /// meaningless and must not be read.
     pub locations: Vec<Location>,
-    /// Whether each value has a live range at all: `locations` is meaningless where this is false.
-    pub covered: Vec<bool>,
-    /// **Where each value's live range starts and ends**, in operation positions - the same index space as
+    /// **Where each value's live range starts and ends**, and whether it has one at all, in operation
+    /// positions - the same index space as
     /// `MachineBlock::ops` walked block by block, which is also the order `Encoded::lines` records one code
     /// offset per operation in. `None` where the value has no range, like [`Self::covered`].
     ///
@@ -407,21 +406,8 @@ pub(crate) fn allocate(func: &MachineFunction) -> Allocation {
     // The prologue saves in a fixed order, so two runs of the compiler save in the same order.
     saved.sort();
     saved_floats.sort();
-    // Which values the scan gave a place. It is the same fact `locations`' comment calls the filler,
-    // asked once and kept, so a listing can tell "in `rax`" from "never allocated" without guessing.
-    let covered = (0..positions.value_count)
-        .map(|value| {
-            positions
-                .intervals_of
-                .get(value)
-                .copied()
-                .flatten()
-                .is_some()
-        })
-        .collect();
     Allocation {
         locations,
-        covered,
         // The bounds are already kept per value (`Positions::intervals_of`), so this is the same fact
         // `covered` is computed from - exposed rather than recomputed.
         ranges: positions.intervals_of.clone(),
@@ -753,10 +739,14 @@ impl Allocation {
     /// `locations` - and printing that as a register would be a wrong fact. This is the question
     /// `--explain` has to ask instead.
     pub(crate) fn live_location(&self, reg: VReg) -> Option<Location> {
-        match self.covered.get(reg.0 as usize) {
-            Some(true) => Some(self.locations[reg.0 as usize]),
-            _ => None,
-        }
+        // **`ranges` is the answer**, not a second flag: a value has a range exactly when it has a home, and
+        // keeping both was keeping one fact twice - two vectors that can disagree and no test that would say
+        // which is right (`M231` review).
+        self.ranges
+            .get(reg.0 as usize)
+            .copied()
+            .flatten()
+            .map(|_| self.locations[reg.0 as usize])
     }
 }
 

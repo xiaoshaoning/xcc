@@ -1275,8 +1275,17 @@ mod tests {
         let operations: usize = func.blocks.iter().map(|block| block.ops.len()).sum();
         let allocation = regalloc::allocate(&func);
         let mut empty = 0;
-        for (value, covered) in allocation.covered.iter().enumerate() {
-            match (covered, allocation.ranges.get(value).copied().flatten()) {
+        for (value, range) in allocation.ranges.iter().enumerate() {
+            // One fact, one place: asking whether a value has a home and asking whether it has a range are
+            // the same question now, so they cannot disagree.
+            assert_eq!(
+                allocation
+                    .live_location(regalloc::VReg(value as u32))
+                    .is_some(),
+                range.is_some(),
+                "value {value}: a home and a range are the same fact"
+            );
+            match (range.is_some(), *range) {
                 (true, Some((start, end))) => {
                     // **An empty range is legal and real**: the parameter of this two-operation function has
                     // `0..0`, because it is defined where it is read and the allocator gives it a home anyway.
@@ -1326,7 +1335,6 @@ mod tests {
                 regalloc::Location::Spill(8),
                 regalloc::Location::Register(regalloc::Reg::RAX),
             ],
-            covered: vec![true, true, false],
             ranges: vec![Some((0, 4)), Some((1, 9)), None],
             saved: Vec::new(),
             saved_floats: Vec::new(),
