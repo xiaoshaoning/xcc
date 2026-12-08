@@ -337,8 +337,11 @@ pub(crate) fn assemble(
                             size: local.size,
                             encoding: local.encoding,
                             register: register.0,
-                            // The range is `[start, end)` in operation positions; the address of an operation is
-                            // where its first byte goes, and the end of the last one is where the next begins.
+                            // **The range opens at the operation *after* the one that writes the value.** A
+                            // location is true once the defining operation has run, and a breakpoint placed at
+                            // that operation's own address has not run it yet - which is why a first version of
+                            // this said the variable was in a register at function entry and printed whatever
+                            // the register happened to hold (`M238`).
                             start: address(start),
                             end: address(end),
                         })
