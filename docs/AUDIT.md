@@ -786,6 +786,47 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M223 - 2026-12-01 - a terminator is a pair of zeros, and the test that hid the next defect
+
+`M11.4a` (variables a debugger can print) was attempted and stopped twice. The bisect had narrowed the failure
+of the abbreviation reader to "the transition between declarations" - one declaration read, two did not, whatever
+the second one held, even `02 24 00 00` with no attributes at all. The review read **clang's** table beside ours
+instead of reading ours again:
+
+```text
+clang's .debug_abbrev, between two declarations:
+0x10:  06 00 00 02 34 00 ...
+           ^^^^^  two zero bytes, then the next declaration's code
+```
+
+DWARF 4, 7.3: *the attribute list is terminated by a **pair** of zero bytes.* This writer emitted one. A reader
+takes that zero as half the pair and the next declaration's code byte as the other half, so every declaration
+after the first is misread - and **a table with one declaration appears to work**, because the table's own
+terminator supplies the second zero by accident. That is precisely what a single-entry table hides, and why the
+bisect needed a second declaration before it could see anything.
+
+With the pair written, the table parses: `abbr_offset = 0x0000` instead of "(invalid)", the compile unit
+decodes, and `llvm-dwarfdump` finds the first `DW_TAG_base_type`. The child stream's offsets are still off by two
+bytes in a real object (`invalid abbreviation 105 at offset 0x4b`), so the variable DIEs do not read yet and the
+work stays in `git stash` rather than in a commit.
+
+**The test that missed it is the more useful finding.** The new unit test
+`one_global_puts_a_type_and_a_variable_where_the_offsets_say` passes while the product fails: its fixture uses
+the name `"t.c"`, four bytes, and the real case's name is forty-one. The test asserted a layout computed from a
+number it also chose, so an error that depends on that number was invisible to it - **a test whose fixture hides
+the variable is a test of the fixture.** The next version asserts the encoded body length, or takes a name of
+the real length, or both.
+
+Also fixed in the same pass: `described_globals` shadowed its own `size` binding - the compiler warning was the
+only sign the incompleteness guard did nothing - and the new field needed three `sections` call sites and two
+`Image` initialisers updated, which is what a channel through five layers costs and why `M11.4` wrote the
+interface down before the code.
+
+**Two process facts worth keeping.** The commit message for this finding was first written inline and the shell
+ate its quotes, so nothing was committed - the repository's own rule ("write the message with a file") earned
+its place for the second time in one arc. And a stale binary made one experiment look like a data problem; the
+first thing to check when a fix "does not take" is whether the build ran.
+
 ### M222 review - 2026-12-01 - one format rule, four copies
 
 `M222` needed `.debug_abbrev` in the **image**, and the image writer did not know how a section spells a name
