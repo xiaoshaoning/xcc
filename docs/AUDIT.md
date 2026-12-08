@@ -826,9 +826,20 @@ what `len()` meant.
 
 - **`mem2reg` builds a `HashMap` of slot names on every function, in release, whether or not `-g` is on.** It is
   the cost the `M232` review had just removed from the instrument, reintroduced for real information - but the
-  information is *off by default*, so the default build pays for data nobody asked for. The allocation ratchet
-  has not moved (it runs in debug), so nothing measures it yet: the honest next step is a count of the map's
-  size on `sqlite3.c`, not a guess at its cost.
+  information is *off by default*, so the default build pays for data nobody asked for. **The first version of
+  this paragraph said "the allocation ratchet has not moved", and that was false**: the ratchet runs in debug and
+  it does see this. `XCC_RATCHET=1`, against the previous readings -
+
+  | shape | before | after |
+  |---|---|---|
+  | `compile` (three lines) | 551 | **560** |
+  | `many` (thirty blocks) | 6 128 | **6 167** |
+  | `long` (two hundred statements) | 7 268 | **7 277** |
+
+  - nine to thirty-nine allocations, which is one map per function plus its growth, and small against
+  `sqlite3.c`'s 8 603 named slots across some four thousand functions. So the cost is real, measured, and not
+  worth a `-g` flag threaded through the passes; the ceilings stay where they are because the count grew, not
+  shrank.
 - **A recorded value can be deleted by a later pass.** `fold` and `dce` run after `mem2reg`, and a `VariableDebug`
   naming a value whose instruction they removed would be a dangling reference. It is contained rather than fixed:
   the writer already asks the allocator whether a value has a live range (`live_location`), and a value with no
