@@ -23,6 +23,7 @@
 
 pub(crate) mod coff;
 pub(crate) mod coff_read;
+pub(crate) mod dwarf;
 pub(crate) mod encode;
 pub(crate) mod load;
 pub(crate) mod lower;
@@ -719,9 +720,10 @@ pub(crate) fn object(
     module: &crate::cir::Module,
     names: &crate::intern::Interner,
     explain: bool,
+    files: &[crate::source::SourceFile],
 ) -> Result<(Vec<u8>, Vec<crate::back::Explained>), NotYet> {
     let (image, explained) = assemble(module, names, explain)?;
-    Ok((coff::write_image(&image), explained))
+    Ok((coff::write_image(&image, files), explained))
 }
 
 /// The same lowering, stopping at the image: a *linker* needs the sections, their symbols and their

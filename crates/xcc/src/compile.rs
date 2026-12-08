@@ -399,7 +399,7 @@ impl Compile {
                     ));
                 }
             }
-            match crate::back::image(&module, preprocessed.names(), level) {
+            match crate::back::image(&module, preprocessed.names(), level, &preprocessed.files) {
                 Ok(Some(mut image)) => {
                     // **A unit's file indices start at zero**, so a program of two units has two
                     // `h.h`s at index 1. Rebasing here - where the file table is built - keeps that
@@ -531,7 +531,13 @@ impl Compile {
         let explained;
         let started = Instant::now();
         let before = crate::allocations::now();
-        let object = match crate::back::object(&module, preprocessed.names(), explain, opt_level) {
+        let object = match crate::back::object(
+            &module,
+            preprocessed.names(),
+            explain,
+            opt_level,
+            &sources,
+        ) {
             Ok(lowered) => {
                 explained = explain.then(|| crate::explain::render(&lowered.explained, &sources));
                 lowered.bytes

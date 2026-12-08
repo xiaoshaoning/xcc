@@ -7,6 +7,7 @@
 //! string table for names longer than eight bytes. What is written here is the subset `lld-link`
 //! needs to link `main` and nothing else - which is the whole of this slice's claim.
 
+use super::dwarf;
 use super::encode::{self, Relocation};
 use super::regalloc::{self, Allocation};
 use super::MachineFunction;
@@ -26,6 +27,9 @@ const DATA_FLAGS: u32 = 0xC050_0040;
 /// `IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ`, four-byte aligned: the unwinder's two
 /// tables, which are read and never executed.
 const UNWIND_FLAGS: u32 = 0x4020_0040;
+/// A debug section: read-only initialized data that a linker may discard
+/// (`IMAGE_SCN_MEM_DISCARDABLE`), which is what `clang`'s own `.debug_*` sections carry.
+const DEBUG_FLAGS: u32 = 0x4200_0040;
 /// `IMAGE_SCN_LNK_INFO`'s absence is the default for code; this is the "4-byte relative" reloc.
 const REL32: u16 = 0x0004;
 /// `IMAGE_REL_AMD64_ADDR32NB`: a thirty-two-bit address relative to the image's start, which is what
@@ -280,8 +284,35 @@ fn unwind_info(unwind: &encode::Unwind) -> Vec<u8> {
 
 /// Write an image that has already been assembled - which is what a linker holds before it has a
 /// file to put it in.
-pub(crate) fn write_image(image: &Image) -> Vec<u8> {
-    write_object(image)
+pub(crate) fn write_image(image: &Image, files: &[crate::source::SourceFile]) -> Vec<u8> {
+    write_object(image, files)
+}
+
+/// The line table's rows: one per operation that has a span with a length, turned into the address,
+/// line and file a debugger wants.
+///
+/// **The line number is computed here** and not in `dwarf`, because a span is a byte offset and only
+/// the file knows where its lines begin. `.xccmap` keeps the offsets, which is what a format of our own
+/// can afford; DWARF wants the number, so the conversion happens once, at the boundary.
+fn debug_rows(image: &Image, files: &[crate::source::SourceFile]) -> Vec<dwarf::LineRow> {
+    let mut rows: Vec<dwarf::LineRow> = Vec::new();
+    for (offset, span) in &image.lines {
+        // A span of no length names no line: an operation the front end made up carries `Span::at(0)`,
+        // and a row that says "somewhere, nowhere" is worse than no row.
+        if span.len == 0 {
+            continue;
+        }
+        let Some(file) = files.get(usize::from(span.file)) else {
+            continue;
+        };
+        let line = file.position(span.start).line;
+        rows.push(dwarf::LineRow {
+            address: *offset,
+            line,
+            file: span.file,
+        });
+    }
+    rows
 }
 
 /// `value` in base 128, low group first, the high bit set on every group but the last: one byte for
@@ -321,7 +352,7 @@ struct SectionOut {
 /// Every section is described the same way and written by the same loop, which is what adding
 /// `.pdata` and `.xdata` needed: two hard-coded sections would have been two more copies of the same
 /// fourteen lines, and four chances for one of them to be wrong.
-fn write_object(image: &Image) -> Vec<u8> {
+fn write_object(image: &Image, files: &[crate::source::SourceFile]) -> Vec<u8> {
     let data = &image.data;
     let has_data = !data.bytes.is_empty() || !data.symbols.is_empty();
     let layout = unwind_layout(&image.unwind);
@@ -356,8 +387,10 @@ fn write_object(image: &Image) -> Vec<u8> {
             .collect(),
     }];
     // `.xccmap`: where each operation begins, and the source byte range it came from - one record
-    // of twelve bytes: the offset in `.text`, the span's offset, and its length. Not a debug
-    // section any tool reads yet, and the smallest thing a crash address can be looked up against.
+    // of twelve bytes: the offset in `.text`, the span's offset, and its length. **This compiler's own
+    // format**, and the smallest thing a crash address can be looked up against; `.debug_line` below is
+    // the same rows published in the form `llvm-dwarfdump` and `gdb` read, and both are written because
+    // they answer different questions cheaply (ours is `.text`-relative bytes, theirs is a program).
     // The line *number* is the CLI's to compute, because a span is an offset and only the source
     // file knows where its lines begin.
     if !image.lines.is_empty() {
@@ -481,6 +514,30 @@ fn write_object(image: &Image) -> Vec<u8> {
         });
     }
 
+    // **The line table, last**, so that nothing above it depends on a debugger's section: `.xccmap`
+    // stays (our own format, cheaper to read from a crash dump) and this is the same information in the
+    // form `llvm-dwarfdump` and `gdb` read (`M11.1`). Three sections, because DWARF divides them by
+    // what a tool asks for: the abbreviations a unit uses, the unit itself, and its line program.
+    if !image.lines.is_empty() && !files.is_empty() {
+        let names: Vec<String> = files.iter().map(|file| file.name().to_owned()).collect();
+        let rows = debug_rows(image, files);
+        let unit = files.first().map_or("", |file| file.name());
+        let sections_out = dwarf::sections(unit, &names, &rows, image.text.len() as u32);
+        for (name, bytes) in [
+            (".debug_abbrev", sections_out.abbrev),
+            (".debug_info", sections_out.info),
+            (".debug_line", sections_out.line),
+        ] {
+            sections.push(SectionOut {
+                name,
+                flags: DEBUG_FLAGS,
+                bytes,
+                symbols: Vec::new(),
+                relocations: Vec::new(),
+            });
+        }
+    }
+
     // Every symbol the file has, in the order the relocation indices are numbered by: one per
     // section, then the names inside the sections, then the ones the file only needs.
     let mut symbols: Vec<(String, u32, u16, u8)> = Vec::new();
@@ -534,13 +591,43 @@ fn write_object(image: &Image) -> Vec<u8> {
     push_u16(&mut bytes, 0); // no optional header
     push_u16(&mut bytes, 0); // no flags
 
-    for (section, (bytes_at, relocations_at, padded)) in sections.iter().zip(&placed) {
+    // **A section name longer than eight bytes is an offset into the string table**, written as `/N` -
+    // the form `.debug_line` (eleven bytes) needs and the one a section field cannot hold. The table is
+    // built first because the offsets have to be known while the headers are written; the symbols below
+    // extend the same table.
+    let mut strings: Vec<u8> = vec![0, 0, 0, 0];
+    let mut long_section_names: Vec<Option<u32>> = Vec::with_capacity(sections.len());
+    for section in &sections {
+        if section.name.len() > 8 {
+            let offset = strings.len() as u32;
+            long_section_names.push(Some(offset));
+            strings.extend_from_slice(section.name.as_bytes());
+            strings.push(0);
+        } else {
+            long_section_names.push(None);
+        }
+    }
+    // `padded` is not read here any more: the header states the section's real length, and the padding it
+    // skips past is a gap (see the `SizeOfRawData` comment below).
+    for ((section, (bytes_at, relocations_at, _padded)), long) in
+        sections.iter().zip(&placed).zip(&long_section_names)
+    {
         let mut name = [0u8; 8];
-        name[..section.name.len()].copy_from_slice(section.name.as_bytes());
+        match long {
+            Some(offset) => {
+                let spelled = format!("/{offset}");
+                name[..spelled.len()].copy_from_slice(spelled.as_bytes());
+            }
+            None => name[..section.name.len()].copy_from_slice(section.name.as_bytes()),
+        }
         bytes.extend_from_slice(&name);
         push_u32(&mut bytes, 0); // physical address / virtual size
         push_u32(&mut bytes, 0); // virtual address
-        push_u32(&mut bytes, *padded as u32);
+                                 // **The real length, not the padded one.** The four-byte padding that keeps the next section's
+                                 // bytes aligned is a gap in the file, and a section a tool *parses* - `.debug_info` - would
+                                 // otherwise end with two zero bytes that read as a second unit with length zero: `llvm-dwarfdump
+                                 // --verify` said `Units[1] - start offset: 0x46, the 16 bit unit header version is not valid`.
+        push_u32(&mut bytes, section.bytes.len() as u32);
         push_u32(&mut bytes, *bytes_at as u32);
         push_u32(&mut bytes, *relocations_at as u32);
         push_u32(&mut bytes, 0); // no line numbers
@@ -562,8 +649,7 @@ fn write_object(image: &Image) -> Vec<u8> {
     bytes.resize(symbol_table_at, 0);
 
     // The symbol table, then the string table: names of eight bytes or fewer are stored in place,
-    // longer ones as an offset into the string table, whose first four bytes are its own length.
-    let mut strings: Vec<u8> = vec![0, 0, 0, 0];
+    // longer ones as an offset into the table the sections already opened.
     for (name, value, section, class) in &symbols {
         let mut field = [0u8; 8];
         if name.len() <= 8 {
@@ -640,13 +726,16 @@ mod tests {
             symbol: "table".into(),
             addend: 4,
         });
-        let object = write_object(&Image {
-            text: vec![0x90],
-            functions: Vec::new(),
-            data,
-            unwind: Vec::new(),
-            lines: Vec::new(),
-        });
+        let object = write_object(
+            &Image {
+                text: vec![0x90],
+                functions: Vec::new(),
+                data,
+                unwind: Vec::new(),
+                lines: Vec::new(),
+            },
+            &[],
+        );
         // The `.data` section's bytes are the second section's, and its contents start after the
         // headers; the field at offset 8 holds the addend, little-endian.
         let field = [4u8, 0, 0, 0, 0, 0, 0, 0];
@@ -658,7 +747,7 @@ mod tests {
 
     #[test]
     fn an_empty_object_is_a_header_and_an_empty_section() {
-        let object = write_object(&image(vec![0x90]));
+        let object = write_object(&image(vec![0x90]), &[]);
         // The machine type, and one section.
         assert_eq!(&object[..4], &[0x64, 0x86, 1, 0]);
         // Header, section header, four bytes of text, one 18-byte symbol (`.text`), and a string

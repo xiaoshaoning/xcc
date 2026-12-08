@@ -786,6 +786,59 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M221 - 2026-12-01 - line information a debugger reads, and the four things that made it unreadable
+
+`M11.1` of the plan. `.xccmap` already recorded an address for every source span - that is this compiler's own
+format and no debugger reads it - so what was missing was not the mapping but its **publication**. Objects now
+carry DWARF 4 `.debug_abbrev`, `.debug_info` and `.debug_line`: one compile unit, a file table from the
+`SourceFile`s the spans index, and one program row per operation with a span.
+
+`llvm-dwarfdump --debug-line` on a two-line program, unedited:
+
+```text
+file_names[  1]: name: "runprobe.c"      (then stdio.h, stdarg.h, stddef.h)
+Address            Line   File   Flags
+0x000000000000000f      2      1    is_stmt
+0x0000000000000016      2      1    is_stmt
+0x0000000000000025      2      1    is_stmt
+0x0000000000000034      2      1    is_stmt
+0x0000000000000054      2      1    is_stmt
+0x0000000000000066      2      1    is_stmt end_sequence
+```
+
+and `llvm-dwarfdump --verify` says **`No errors.`** Getting there took four defects, every one of which a tool
+found and none of which reading found:
+
+1. **The unit's length excluded its own header.** `unit_length` counts everything that follows it - version,
+   abbreviation offset, address size - and this wrote the DIE's length alone, so the unit was three bytes
+   shorter than its contents and a reader found a *second* unit made of the leftover text. The test that caught
+   it asserts `length + 4 == info.len()` rather than a hex string.
+2. **`DW_AT_comp_dir` was a file name.** The first version passed `files.first()` where a directory belongs; a
+   debugger believes that and resolves every relative path against a path that cannot exist. Removed - absent is
+   right where wrong is possible.
+3. **The section's four-byte file padding was part of its size.** `SizeOfRawData` was the padded length, so
+   `.debug_info` ended with two zero bytes that `--verify` read as another unit ("start offset 0x46, the 16 bit
+   unit header version is not valid"). The header states the real length now; the padding is a gap.
+4. **A thirteen-byte `.debug_abbrev` read as `< EMPTY >`.** `objdump` and `llvm-readobj` showed the right
+   thirteen bytes at the right offset and `llvm-dwarfdump` showed nothing, so the bytes were fine and the
+   *size* was not: an abbreviation table padded to a multiple of four **inside the section** - trailing zeros
+   are an empty table, which the format allows - and `--verify` went green. That one is recorded as what it is:
+   a behaviour of one reader, worked around in a way the format permits, not a fact about DWARF.
+
+**What an object now supports**: a debugger that reads DWARF from a COFF object can map an address to file and
+line, including across `#include`d headers, because the file index in a span is the file number in the table.
+**What it does not**: the linked image. `pe.rs` writes the PE image itself and does not yet carry these
+sections, so `gdb` on a linked `xcc` program still has nothing - that is the other half of `M11.1` and it needs
+long section names in the *image*, which is a different rule from the object's.
+
+**Two things this changed outside the new module**: `back::object`/`back::image` take the `&[SourceFile]`s,
+because a span is an offset and only the file knows where its lines begin - the conversion happens once, at the
+boundary - and `write_object` gained `/N` long section names, the first names in this writer longer than eight
+bytes.
+
+234 unit tests (four new: the signed and unsigned LEB128 encoders, the line-program header the program assumes,
+an empty table's terminator, and the unit length).
+
 ### M220 - 2026-12-01 - the second oracle, and the first thing it found was us
 
 Everything this repository claims is agreement with `clang`. If `clang` and this compiler misread the standard
