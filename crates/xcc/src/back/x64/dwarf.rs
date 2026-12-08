@@ -160,6 +160,17 @@ pub(crate) struct FunctionDebug {
     pub promoted: Vec<PromotedVariable>,
 }
 
+/// **Where a promoted value's location list is true**: from the operation *after* the one that writes it, because a
+/// breakpoint on the declaration's own line stops at the writing operation, before it has run (`M240`). `None` when
+/// nothing remains after it - a one-operation life has no point where the value is both defined and not yet dead,
+/// and an empty list is the honest answer there.
+pub(crate) fn location_range(
+    (start, end): (usize, usize),
+    address: impl Fn(usize) -> u64,
+) -> Option<(u64, u64)> {
+    (start + 1 < end).then(|| (address(start + 1), address(end)))
+}
+
 /// A local that lives in a register over a stretch of the function - one entry of a location list.
 #[derive(Debug, Clone)]
 pub(crate) struct PromotedVariable {
@@ -958,6 +969,23 @@ mod tests {
             loc[at + 19],
             DW_LLE_END_OF_LIST,
             "and a zero kind ends the list"
+        );
+    }
+
+    #[test]
+    fn a_location_opens_after_the_operation_that_defines_it() {
+        // The measured defect: `int x = n * 2;` read as 21 in gdb, which is `n`'s content in the register the value
+        // would take - because the range opened at the writing operation, before it had run (`M240`).
+        let address = |index: usize| index as u64 * 8;
+        assert_eq!(
+            location_range((0, 5), address),
+            Some((8, 40)),
+            "the list starts one operation after the definition"
+        );
+        assert_eq!(
+            location_range((0, 1), address),
+            None,
+            "a value dead at the next operation has no range at all"
         );
     }
 

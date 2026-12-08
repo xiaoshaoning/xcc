@@ -852,6 +852,39 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M240 - 2026-12-01 - a location is true after the operation that makes it true
+
+The defect `M238` named, measured with the probe it asked for - a call between the definition and the last use, and
+a breakpoint **on the declaration's line**:
+
+```text
+int f(int n) { int x = n * 2; sink(n); return x; }
+
+(gdb) break range1.c:5      <- the line that defines x
+(gdb) print x  ->  21       <- before: n's content in the register x is about to take
+```
+
+`21` is `n`. A breakpoint on the declaration stops **at** the operation that writes the value, *before* it has run,
+so a range that opened there asserted something false - the exact class of error a location list must never make.
+With the range opening one operation later, the same breakpoint says `<optimized out>` and the next step says `42`.
+
+The decision is now a function with a name, `dwarf::location_range`, because a property that three layers touch
+should be one condition rather than a guard inside a closure: `start + 1 < end` fails for a value whose whole life
+is the writing operation, and then the answer is the empty list rather than a range that contains nothing.
+
+**The first test for this passed against the bug.** It asserted `start > 0` - and the defining operation is not the
+first instruction, so the buggy address satisfies it too. A mutation check found it: reverting the `+ 1` left the
+test green. The gate is the unit test on `location_range` instead, where `(0, 5)` must map to `(8, 40)` and a
+revert produces `Some((0, 40))`. Where the assertion lives follows from what can distinguish the states.
+
+A second defect found on the way: the source-level test scanned `.debug_info` for list entries. The lists are in
+`.debug_loclists`, so it found none and blamed the emitter - and the fixture before it, `int x = n * 2; return x + 1`,
+had no call to give `x` a range at all. Both are `M223`'s lesson in new places: **a test whose fixture hides the
+variable is a test of the fixture.**
+
+Gates: 241 unit, 58 parse, 65 exe, 19 real, 6 invalid, 8 x64, 41 CLI, 5 hostile; `--verify` `No errors` on object
+and image; fmt and clippy clean with and without `--features allocation-count`.
+
 ### M239 - 2026-12-01 - a variable a debugger knows and cannot read, which is better than one it denies
 
 `M238` found the defect and named the fix: a promoted local with **no location** was getting **no DIE at all**, so a

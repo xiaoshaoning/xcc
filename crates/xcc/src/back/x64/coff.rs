@@ -334,9 +334,17 @@ pub(crate) fn assemble(
                         // **An empty range is no range**: M231 found the allocator hands out homes for values with
                         // no live extent, and a zero-length entry would tell a debugger a variable was in a
                         // register for no time at all.
+                        // **The range opens at the operation *after* the one that writes the value.** A location
+                        // is true once the defining operation has run, and a breakpoint on the declaration's own
+                        // line stops *at* that operation, before it has run - so opening there made a debugger
+                        // print the register's previous content as if it were the variable (`M240`):
+                        // `int x = n * 2;` read as 21, which is `n`.
                         let (register, start, end) = match (register, range) {
-                            (Some(register), Some((start, end))) if start < end => {
-                                (Some(register), address(start), address(end))
+                            (Some(register), Some(range)) => {
+                                match dwarf::location_range(range, address) {
+                                    Some((start, end)) => (Some(register), start, end),
+                                    None => (None, 0, 0),
+                                }
                             }
                             _ => (None, 0, 0),
                         };
