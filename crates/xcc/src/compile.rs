@@ -458,7 +458,8 @@ impl Compile {
             })
             .collect();
 
-        match crate::back::x64::pe::link(&images, "mainCRTStartup", &imports, &files) {
+        let debug_info = self.options.debug_info;
+        match crate::back::x64::pe::link(&images, "mainCRTStartup", &imports, &files, debug_info) {
             Ok(linked) => Ok(Artifact::new(
                 linked.bytes,
                 linked.lines,
@@ -531,12 +532,14 @@ impl Compile {
         let explained;
         let started = Instant::now();
         let before = crate::allocations::now();
+        let debug_info = self.options.debug_info;
         let object = match crate::back::object(
             &module,
             preprocessed.names(),
             explain,
             opt_level,
             &sources,
+            debug_info,
         ) {
             Ok(lowered) => {
                 explained = explain.then(|| crate::explain::render(&lowered.explained, &sources));

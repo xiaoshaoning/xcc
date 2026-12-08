@@ -29,6 +29,9 @@ pub(super) struct LineRow {
 
 /// The three sections DWARF needs, in the order they are written: `.debug_abbrev`, `.debug_info`,
 /// `.debug_line`.
+/// The three sections, **empty when debug information is off**: an absent section and a section holding an
+/// empty compile unit look the same to a reader and differ to everything that counts bytes (`M228`).
+#[derive(Default)]
 pub(super) struct Sections {
     pub abbrev: Vec<u8>,
     pub info: Vec<u8>,

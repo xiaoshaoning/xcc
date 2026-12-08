@@ -355,7 +355,7 @@ pub(crate) fn image(
         // **A Cranelift unit is linked from its own object file.** The linker wants an `Image`; the
         // optimizing path hands out a finished COFF object, so it is read back - see `coff_read`,
         // which also records what such an object does *not* carry (unwind tables, line tables).
-        let lowered = object(module, names, false, opt_level, files)?;
+        let lowered = object(module, names, false, opt_level, files, false)?;
         let image = x64::coff_read::image(&lowered.bytes)
             .map_err(|message| LoweringError::not_lowered(message, crate::diag::Span::at(0)))?;
         return Ok(Some(image));
@@ -371,6 +371,7 @@ pub fn object(
     explain: bool,
     opt_level: u8,
     files: &[crate::source::SourceFile],
+    debug_info: bool,
 ) -> Result<Lowered, LoweringError> {
     // Level 2 is this compiler's own back end (ADR-008): Cranelift is not in the path at all, so a
     // number that says "the compiler's own code" cannot quietly mean somebody else's.
@@ -380,7 +381,7 @@ pub fn object(
         // the default: a user asking what their program compiled to was told to ask for a level they
         // did not choose. What it prints is this back end's own operations with their spans - not
         // Cranelift's virtual registers, which would be a fiction here.
-        let (bytes, explained) = x64::object(module, names, explain, files)
+        let (bytes, explained) = x64::object(module, names, explain, files, debug_info)
             .map_err(|gap| LoweringError::not_lowered(format!("{gap}"), gap.span))?;
         return Ok(Lowered { bytes, explained });
     }
@@ -1384,6 +1385,7 @@ mod tests {
             false,
             0,
             &preprocessed.files,
+            false,
         )
         .expect("lowering works")
         .bytes
@@ -1421,9 +1423,16 @@ mod tests {
                 .unwrap_or_else(|(_, broken)| panic!("{}", broken.message));
             // No line table in this test: it asks about a symbol, and the files a line table needs are
             // the ones the preprocessor read - passing them here would make the test about them.
-            object(&module, preprocessed.names(), false, 2, &preprocessed.files)
-                .expect("lowering works")
-                .bytes
+            object(
+                &module,
+                preprocessed.names(),
+                false,
+                2,
+                &preprocessed.files,
+                false,
+            )
+            .expect("lowering works")
+            .bytes
         };
         let bytes = level_two(
             "static void dead(void) { missing_everywhere(); }

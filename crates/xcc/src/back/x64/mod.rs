@@ -755,9 +755,10 @@ pub(crate) fn object(
     names: &crate::intern::Interner,
     explain: bool,
     files: &[crate::source::SourceFile],
+    debug_info: bool,
 ) -> Result<(Vec<u8>, Vec<crate::back::Explained>), NotYet> {
     let (image, explained) = assemble(module, names, explain)?;
-    Ok((coff::write_image(&image, files), explained))
+    Ok((coff::write_image(&image, files, debug_info), explained))
 }
 
 /// The same lowering, stopping at the image: a *linker* needs the sections, their symbols and their
@@ -774,6 +775,7 @@ fn assemble(
     names: &crate::intern::Interner,
     explain: bool,
 ) -> Result<(coff::Image, Vec<crate::back::Explained>), NotYet> {
+    // The debug information is decided at the *writer*; this pass always collects what it would describe.
     let functions = lower::lower(module, names)?;
     let data = data_section(module)?;
     let assembled = coff::assemble(&functions, data, &described_globals(module, names));

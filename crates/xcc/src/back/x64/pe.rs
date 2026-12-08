@@ -122,8 +122,9 @@ pub(crate) fn link(
     entry: &str,
     imports: &[Imported<'_>],
     files: &[crate::source::SourceFile],
+    debug_info: bool,
 ) -> Result<Linked, LinkError> {
-    let mut program = Program::gather(units, imports, files)?;
+    let mut program = Program::gather(units, imports, files, debug_info)?;
     program.entry = *program
         .functions
         .get(entry)
@@ -180,6 +181,8 @@ struct Program<'a> {
     debug: dwarf::Sections,
     /// The files the link read, indexed by the spans' `file` field: what the DWARF file table is made of.
     files: &'a [crate::source::SourceFile],
+    /// Whether the image carries the debug sections at all: `-g`, off unless asked (`M228`).
+    debug_info: bool,
     /// How many bytes one thread's copy of every `_Thread_local` object is. The runtime allocates
     /// that much per thread on first use; the linker is the only place that can add the objects up,
     /// which is why the number is a word in `.data` rather than an immediate in the code.
@@ -237,6 +240,7 @@ impl<'a> Program<'a> {
         units: &'a [Image],
         imports: &[Imported<'a>],
         files: &'a [crate::source::SourceFile],
+        debug_info: bool,
     ) -> Result<Self, LinkError> {
         let mut program = Program {
             units,
@@ -252,8 +256,10 @@ impl<'a> Program<'a> {
             addr64: Vec::new(),
             text_addr64: Vec::new(),
             entry: 0,
-            debug: dwarf::sections_for(files, &[], 0, 0, &[], &[]),
+            // Nothing, until `write` decides whether the image carries debug information at all.
+            debug: dwarf::Sections::default(),
             files,
+            debug_info,
             thread_block: 0,
         };
         // C99 6.9p5: one external definition of each name in a program, and 6.9.2p2: a *tentative*
@@ -548,8 +554,12 @@ impl<'a> Program<'a> {
                     })
             })
             .collect();
-        self.debug =
-            dwarf::sections_for(self.files, &rows, text_address, end, &described, &functions);
+        // **`-g`, and nothing else decides**: on `sqlite3.c` the debug sections are 23% of the object, and an
+        // image carries them the same way, so a host that will not debug does not pay for them (`M228`).
+        if self.debug_info {
+            self.debug =
+                dwarf::sections_for(self.files, &rows, text_address, end, &described, &functions);
+        }
         let sizes = Sizes::of(self);
         let sections = Sections::new(sizes);
         self.resolve(&sections)?;

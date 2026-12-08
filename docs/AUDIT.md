@@ -786,6 +786,36 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M228 - 2026-12-01 - `-g`: the debug information measured 23% of an object, and was never a decision
+
+The sections were written unconditionally from the milestone that first produced one. The measurement says nobody
+decided that: on `sqlite3.c` they are **977 468 bytes - 23% of a 4 232 987-byte object and 48% of `.text`** - and
+since they follow the image, a linked program carries them too.
+
+So `-g` exists, off by default. This is the one kind of knob the design discipline allows, because the choice is
+genuinely the host's: a host knows whether it will debug and the compiler does not. `Options::debug_info`, one
+flag, and nothing else moves.
+
+| | object (`sqlite3.c`) | linked program (`esc2.c`) |
+|---|---|---|
+| without `-g` | 3 255 213 | 86 476 |
+| with `-g` | 4 232 987 | 125 426 |
+
+**Two findings came out of making "off" mean off**, and both were nearly missed:
+
+1. **The linker's `Program` began with a *minimal compile unit*, not with nothing** - so a program compiled
+   without `-g` still carried three debug sections. Small, but present in every image. `Sections` derives
+   `Default` now and the writer replaces it only when asked: *an absent section and a section holding an empty
+   unit look the same to a reader and differ to everything that counts bytes.*
+2. **Every debug gate has to ask for what it checks.** `a_local_whose_address_escapes_is_described_for_a_debugger`
+   failed with "the object has `.debug_info`" until it set the flag - the right failure, because it tells the
+   reader that `-g` is off rather than that the emitter broke. A gate that passes because a default happens to be
+   on is a gate that stops working the day the default changes.
+
+The `M227` transcript holds with `-g`: `print x` is `1` after four instructions and `2` after six, and
+`llvm-dwarfdump --verify` says `No errors`. 236 unit, 65 exe, 19 real, 41 CLI, 58 parse; fmt and clippy clean with
+and without `--features allocation-count`.
+
 ### M227 - 2026-12-01 - a debugger prints a local that stayed in the frame: 11.4b, part B
 
 ```text

@@ -141,6 +141,14 @@ struct Args {
     #[arg(long = "opt-level", value_name = "N")]
     opt_level: Option<u8>,
 
+    /// Write DWARF line and variable information into the object or the image.
+    ///
+    /// **Off unless asked, and that is a measurement**: on `sqlite3.c` the debug sections are 977 468 bytes,
+    /// 23% of the object and 48% of `.text`, and a linked program carries them too. A debugger needs them; a
+    /// program that ships does not pay for them by default (`M228`).
+    #[arg(short = 'g')]
+    debug_info: bool,
+
     /// Which C the source is allowed to use. `c11` adds the pieces a host meets in practice -
     /// `_Static_assert`, `_Generic` - and nothing that changes what a C99 program means.
     #[arg(long = "std", value_name = "DIALECT", default_value = "c99")]
@@ -479,6 +487,7 @@ fn options(args: &Args, opt_level: u8) -> Options {
         // The command line is a compiler, not an embedder: the library's defaults are sized for a
         // host that hands over a snippet, and a program is not a snippet.
         budgets: xcc::Budgets::for_a_compiler(),
+        debug_info: args.debug_info,
         ..Options::default()
     }
 }

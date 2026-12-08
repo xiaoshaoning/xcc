@@ -50,6 +50,10 @@ Stated here rather than discovered later.
   no optimiser yet, and that is the next thing to work on rather than a reason for a gap in the
   default. `--explain` is the one mode that means level 0 unless asked otherwise: its listing is
   Cranelift's.
+- **Debug information costs 23% of an object, so it is `-g` and off by default.** On `sqlite3.c` the DWARF
+  sections are 977 468 bytes against 2 036 252 of `.text`, and a linked program carries them too. With `-g` a
+  debugger prints globals and the locals that stayed in the frame; without it, nothing is written.
+  Register-resident locals are still not described - that needs location lists.
 - **`--run` and a linked program can print differently.** `--run` resolves the C runtime's names from
   the libraries on the machine and takes the first that answers - `msvcrt.dll`'s `printf` - while a
   linked image uses this project's own CRT front end over `ucrtbase.dll`. The two disagree about `%e`:

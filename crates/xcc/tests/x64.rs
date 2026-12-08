@@ -1167,6 +1167,10 @@ fn a_local_whose_address_escapes_is_described_for_a_debugger() {
     // grew, or because the frame-resident half stopped being emitted at all (`M227`).
     let options = Options {
         opt_level: 2,
+        // **The gate asks for what it checks.** Without this the compile succeeds and the object has no
+        // `.debug_info` at all, so the failure would read "the object has .debug_info" - the test would be
+        // telling the reader that `-g` is off, not that the emitter broke (`M228`).
+        debug_info: true,
         ..Options::default()
     };
     let source = "int f(void) { int x = 1; int *p = &x; *p = 2; return x; }\n";

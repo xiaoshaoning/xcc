@@ -153,6 +153,14 @@ pub struct Options {
     /// What `__DATE__` and `__TIME__` say. The epoch by default, so a compilation that sets no
     /// stamp is still deterministic - and nothing downstream has to decide what "unset" means.
     pub stamp: Stamp,
+    /// Whether the object carries DWARF line and variable information.
+    ///
+    /// **Off by default, and that is a measurement**: on `sqlite3.c` the debug sections are 977 468 bytes -
+    /// 23% of a 4 232 987-byte object and 48% of `.text` - and since they follow the image, a linked program
+    /// carries them too. This compiler is meant to be embedded and to produce artifacts people ship, so a
+    /// fifth more bytes on every object is a tax on the common case to serve the occasional one. A host knows
+    /// whether it will debug; the compiler does not.
+    pub debug_info: bool,
 }
 
 impl Default for Options {
@@ -172,6 +180,7 @@ impl Default for Options {
             undefines: Vec::new(),
             opt_level: 2,
             stamp: Stamp::default(),
+            debug_info: false,
         }
     }
 }

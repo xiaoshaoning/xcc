@@ -371,8 +371,12 @@ fn unwind_info(unwind: &encode::Unwind) -> Vec<u8> {
 
 /// Write an image that has already been assembled - which is what a linker holds before it has a
 /// file to put it in.
-pub(crate) fn write_image(image: &Image, files: &[crate::source::SourceFile]) -> Vec<u8> {
-    write_object(image, files)
+pub(crate) fn write_image(
+    image: &Image,
+    files: &[crate::source::SourceFile],
+    debug_info: bool,
+) -> Vec<u8> {
+    write_object(image, files, debug_info)
 }
 
 /// `value` in base 128, low group first, the high bit set on every group but the last: one byte for
@@ -412,7 +416,7 @@ struct SectionOut {
 /// Every section is described the same way and written by the same loop, which is what adding
 /// `.pdata` and `.xdata` needed: two hard-coded sections would have been two more copies of the same
 /// fourteen lines, and four chances for one of them to be wrong.
-fn write_object(image: &Image, files: &[crate::source::SourceFile]) -> Vec<u8> {
+fn write_object(image: &Image, files: &[crate::source::SourceFile], debug_info: bool) -> Vec<u8> {
     let data = &image.data;
     let has_data = !data.bytes.is_empty() || !data.symbols.is_empty();
     let layout = unwind_layout(&image.unwind);
@@ -578,7 +582,9 @@ fn write_object(image: &Image, files: &[crate::source::SourceFile]) -> Vec<u8> {
     // stays (our own format, cheaper to read from a crash dump) and this is the same information in the
     // form `llvm-dwarfdump` and `gdb` read (`M11.1`). Three sections, because DWARF divides them by
     // what a tool asks for: the abbreviations a unit uses, the unit itself, and its line program.
-    if !image.lines.is_empty() && !files.is_empty() {
+    // **`-g`, and nothing else decides**: the sections cost 23% of an object on `sqlite3.c`, so a host that
+    // will not debug does not pay for them.
+    if debug_info && !image.lines.is_empty() && !files.is_empty() {
         let length = u64::try_from(image.text.len()).expect("a section fits in an address");
         let globals = image
             .globals
@@ -795,6 +801,8 @@ mod tests {
                 functions_debug: Vec::new(),
             },
             &[],
+            // The tests here are about the object's shape, not about debug information.
+            false,
         );
         // The `.data` section's bytes are the second section's, and its contents start after the
         // headers; the field at offset 8 holds the addend, little-endian.
@@ -807,7 +815,7 @@ mod tests {
 
     #[test]
     fn an_empty_object_is_a_header_and_an_empty_section() {
-        let object = write_object(&image(vec![0x90]), &[]);
+        let object = write_object(&image(vec![0x90]), &[], false);
         // The machine type, and one section.
         assert_eq!(&object[..4], &[0x64, 0x86, 1, 0]);
         // Header, section header, four bytes of text, one 18-byte symbol (`.text`), and a string
