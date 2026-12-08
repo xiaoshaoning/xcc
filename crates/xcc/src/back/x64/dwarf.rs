@@ -82,6 +82,28 @@ const DW_OP_BREG7: u8 = 0x77;
 /// opcode, so `rax` is `DW_OP_reg0` and `r15` is `DW_OP_reg15`.
 const DW_OP_REG0: u8 = 0x50;
 
+/// **The DWARF x86-64 register number for a register named by its x86-64 *encoding* number**, or `None` for a
+/// register DWARF does not number as a general one.
+///
+/// They are two different numberings and the difference is not a curiosity: the encoding gives RSP=4, RBP=5,
+/// RSI=6, RDI=7, while DWARF gives RSI=4, RDI=5, RBP=6, RSP=7, and swaps RCX and RDX. They agree for RAX, RBX and
+/// R8-R15 - which is exactly why a test that used only RBX passed while every other register would have been
+/// labelled with the wrong name (`M234` review).
+pub(super) fn dwarf_register(encoding: u8) -> Option<u8> {
+    Some(match encoding {
+        0 => 0,             // rax
+        1 => 2,             // rcx
+        2 => 1,             // rdx
+        3 => 3,             // rbx
+        4 => 7,             // rsp
+        5 => 6,             // rbp
+        6 => 4,             // rsi
+        7 => 5,             // rdi
+        8..=15 => encoding, // r8-r15 keep their numbers
+        _ => return None,
+    })
+}
+
 /// `DW_ATE_*`: how a debugger should read a scalar's bytes.
 pub(crate) const DW_ATE_ADDRESS: u8 = 0x01;
 pub(crate) const DW_ATE_FLOAT: u8 = 0x04;
@@ -136,8 +158,9 @@ pub(crate) struct PromotedVariable {
     pub type_label: String,
     pub size: u8,
     pub encoding: u8,
-    /// `DW_OP_reg`'s operand: the debug register number, which for a general register is `Reg(n)` in this back
-    /// end and `DW_OP_reg0` + n in DWARF. An XMM register needs `DW_OP_regx` and is skipped for now.
+    /// The register it lives in, by the **x86-64 encoding number** this back end uses (`Reg(n)`); [`dwarf_register`]
+    /// turns it into DWARF's own numbering, which is not the same one. An XMM register needs `DW_OP_regx` and is
+    /// skipped for now.
     pub register: u8,
     /// The addresses the range spans: `[start, end)`, both real code offsets.
     pub start: u64,
@@ -475,8 +498,11 @@ fn info(
             body.extend_from_slice(&(loc.len() as u32).to_le_bytes());
             loc.extend_from_slice(&local.start.to_le_bytes());
             loc.extend_from_slice(&local.end.to_le_bytes());
+            let Some(register) = dwarf_register(local.register) else {
+                continue; // an XMM register, which this list cannot name yet
+            };
             loc.push(2); // the expression: an opcode and its register
-            loc.push(DW_OP_REG0 + local.register);
+            loc.push(DW_OP_REG0 + register);
             loc.extend_from_slice(&0u64.to_le_bytes()); // the terminator's addresses
             loc.extend_from_slice(&0u64.to_le_bytes());
         }
@@ -817,7 +843,10 @@ mod tests {
                 type_label: "int".to_owned(),
                 size: 4,
                 encoding: DW_ATE_SIGNED,
-                register: 3, // `rbx`
+                // `rcx`, by the encoding number this back end uses: DWARF calls it 2, not 1. The first
+                // version of this test used `rbx`, whose two numbers agree, so it could not see the
+                // difference - and every other register would have been mislabelled.
+                register: 1,
                 start: 0x1004,
                 end: 0x100c,
             }],
@@ -846,9 +875,28 @@ mod tests {
         assert_eq!(&loc[0..8], &0x1004u64.to_le_bytes(), "the range's start");
         assert_eq!(&loc[8..16], &0x100cu64.to_le_bytes(), "its end");
         assert_eq!(loc[16], 2, "the expression's length");
-        assert_eq!(loc[17], DW_OP_REG0 + 3, "`rbx` is `DW_OP_reg3`");
+        assert_eq!(
+            loc[17],
+            DW_OP_REG0 + 2,
+            "`rcx` is DWARF's register 2, though its x86-64 encoding number is 1"
+        );
         assert_eq!(&loc[18..26], &[0; 8], "and a zero start ends the list");
         assert_eq!(&loc[26..34], &[0; 8], "with a zero end");
+    }
+
+    #[test]
+    fn the_two_register_numberings_are_reconciled_in_one_place() {
+        // Every register this back end can allocate, and what DWARF calls it. The values are the DWARF x86-64
+        // table, not a guess: rax 0, rdx 1, rcx 2, rbx 3, rsi 4, rdi 5, rbp 6, rsp 7, r8-r15 8-15.
+        let expected = [0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15];
+        for (encoding, dwarf) in expected.iter().enumerate() {
+            assert_eq!(
+                dwarf_register(encoding as u8),
+                Some(*dwarf),
+                "encoding {encoding} is DWARF register {dwarf}"
+            );
+        }
+        assert_eq!(dwarf_register(16), None, "and there is no seventeenth");
     }
 
     #[test]
