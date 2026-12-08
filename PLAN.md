@@ -1860,6 +1860,15 @@ a compiler they did not write:
       register for no time at all. And confirm that the interval positions are the same flat order as
       `Encoded::lines` before trusting the arithmetic - the first test should be a function with **two blocks
       and a call**, because an index off by one block is off by everything after it.
+
+      **The plumbing was attempted and stopped at the addresses**, which is the piece to get right first. The
+      conversion is `cir::Func.variables` -> the value's `VReg` (the lowering has it) -> `live_location` (the
+      register) and `ranges` (the operation range) -> `Encoded::lines` (one code offset per operation). Everything
+      up to the last arrow worked; the last one produced a list saying `[0x12, 0x5314)` for a two-instruction
+      function, because **the offsets are unit-relative and a DIE carries an absolute address**. The sum has three
+      parts, the same three the frame and the globals already use: the function's start in `.text`, the unit's
+      offset in the merged `.text`, and (`-g` in a link) `IMAGE_BASE`. Get that sum in one helper and let both
+      writers call it, rather than adding `start` in one place and forgetting the base in another.
 - [ ] **Locals, part A, superseded by C**: the full provenance - the complete answer, and the expensive
       one. The allocator already has one home per value and knows which values have a range; the missing piece
       is the map from a named variable to the values it became.
