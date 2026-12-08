@@ -786,6 +786,47 @@ than only the command line.
 5 refused, 44 skipped, 0 timed out, 0 mismatched) - green; 443 corpus programs agree, 20 refused, 0 wrong, refusal
 oracle 19/0; fmt and clippy clean.
 
+### M229 to M233 - 2026-12-01 - the debugger story, part C: ranges, counts, and a count that counted blocks
+
+These five milestones were recorded in commit messages and not here, which is its own defect in a file whose job
+is the record - so they are written down together, in order, with what each found.
+
+**M229** corrected `PLAN`'s description of the frame base: three entries still said
+`DW_AT_frame_base = DW_OP_call_frame_cfa` and one gave a local's location as `offset - frame_bytes`, both
+abandoned in favour of `DW_OP_breg7(0)` and `body_base + slot offset`. It also moved a caution out of a commit
+message and into the plan - and the caution had named the **wrong** hazard: every operation has a line entry, and
+the real one is that an operation emitting nothing **shares its address** with the next, so a live range can have
+`start == end` and must be dropped.
+
+**M230** re-measured the README, whose numbers were months old: 428 preprocessor comparisons (not 426), 2.939x
+`clang -O2` (not 3.113x), a 69 500-byte ceiling (not 81 950), and a `debugging` row for the feature ten milestones
+had built. `the_readme_quotes_the_ratchet` caught the edit that replaced the *counted* sentence
+"445 of the 465 comparable" with prose, and it was right to.
+
+**M231** exported `Allocation::ranges` - the live range of every value, cloned from the bounds the linear scan
+already computed. The test written to pin the arithmetic found a third hazard on its first run: **value 0 of a
+two-operation function has range `0..0`**, because the allocator gives a home to a value with no live extent. The
+writer must drop those. The review then deleted `covered`, which was the same fact as `ranges.is_some()` stored
+twice: one field fewer, and the equivalence is now by construction.
+
+**M232** counted named slots by how many times they are stored, because `11.4c` is only worth building if
+single-store locals are common: `sqlite3.c` 4 936 of 8 603 (57%), `lua/lapi.c` 168 of 205 (85%). The review found
+the whole instrument body running in **release** (M199's defect in a new place) and all four instruments printing
+zeros in a release build, which reads as "measured, and the answer is zero"; each report now says it counted
+nothing, and the question is asked in one place, `allocations::instruments_counted`.
+
+**M233** recorded the provenance: `cir::Func.variables` carries `{ name, ty, value }` for each named slot with
+exactly one store, filled by `mem2reg` where the name and the value are both in hand. **The test found that the
+"one store" rule was counting blocks**: `SlotUse::stores` is keyed by block, so `int x = 1; x = n; return x;` has
+two stores in one block and one map entry. `stores_at` counts store instructions now, and the corrected numbers
+are 4 936 and 168 - the conclusion survives by 73 slots on `sqlite3.c`, having been reached before anyone checked
+what `len()` meant.
+
+**Where 11.4c stands**: ranges exported, provenance recorded, both tested in both directions; the remaining links
+are the lowered value's location (regalloc answers it), the operation-range-to-address map (`Encoded::lines`), the
+`.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
+before it.
+
 ### M228 - 2026-12-01 - `-g`: the debug information measured 23% of an object, and was never a decision
 
 The sections were written unconditionally from the milestone that first produced one. The measurement says nobody
