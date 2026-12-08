@@ -795,7 +795,7 @@ in memory. The measurement that decides whether that slice is worth building (`X
 |---|---|
 | corpus `cc18_unsigned.c`, `microbench.c`, a globals program | **0** |
 | a function whose local's address escapes (`int x; int *p = &x; *p = 2;`) | **2** |
-| `sqlite3.c`, from `M187`'s counts | 32% of 14 794 slots not promoted |
+| `sqlite3.c`, from `M187`'s counts | 5 015 of 14 794 slots not promoted (34%: 14 794 minus the 9 779 promoted) |
 
 **A frame-relative location would describe almost nothing in ordinary code.** The local a programmer wrote is
 the one `mem2reg` promotes, and a promoted local lives in a **register** - its location is `DW_OP_reg(n)`

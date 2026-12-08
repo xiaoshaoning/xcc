@@ -24,6 +24,19 @@ that worked a moment ago.
 without the CLI at all - which is how the allocation ratchet survived the periods when the binary was
 being eaten.
 
+## The instruments in the compiler itself
+
+Three counters live in the library, off in release builds, and each prints one table when its variable is set:
+
+| variable | what it counts | where it is read |
+|---|---|---|
+| `XCC_COPIES` | every emitted register-to-register move, by reason | `M210` |
+| `XCC_ADDRESS` | every memory address, folded or declined and why | `M217` |
+| `XCC_LOCALS` | slots that reached the back end, named or temporary | `M225` |
+
+**A counter that reads zero has to be shown reading non-zero once**, or it is the instrument's silence rather
+than the compiler's answer - the same rule as a skip that cannot be told from a pass.
+
 ## Measured, not assumed
 
 Numbers in `docs/AUDIT.md` are measurements with a rule behind them: an instrument lives in

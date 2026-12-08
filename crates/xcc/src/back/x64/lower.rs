@@ -217,28 +217,15 @@ const ADDRESS_NOTHING_TO_FOLD: usize = ADDRESS_OUTCOMES[1].0;
 const ADDRESS_OFFSET_NOT_CONSTANT: usize = ADDRESS_OUTCOMES[2].0;
 const ADDRESS_OFFSET_TOO_WIDE: usize = ADDRESS_OUTCOMES[3].0;
 
-/// Count one slot, if this is a debug build.
-fn note_slot(reason: usize) {
+/// Count one outcome in `counter`, if this is a debug build.
+///
+/// **One function for every instrument here**, taking the slot it counts: the second counter would have been
+/// the same six lines with a different array, and a third would have made the shape obvious anyway.
+fn note(counter: &std::sync::atomic::AtomicU64) {
     #[cfg(debug_assertions)]
-    std::sync::atomic::AtomicU64::fetch_add(
-        &SLOTS[reason],
-        1,
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(debug_assertions))]
-    let _ = reason;
-}
-
-/// Count one outcome, if this is a debug build.
-fn note(reason: usize) {
-    #[cfg(debug_assertions)]
-    std::sync::atomic::AtomicU64::fetch_add(
-        &ADDRESS[reason],
-        1,
-        std::sync::atomic::Ordering::Relaxed,
-    );
-    #[cfg(not(debug_assertions))]
-    let _ = reason;
+    let _ = counter;
 }
 
 /// Print the slot counts, if the environment asked for it.
@@ -629,19 +616,21 @@ impl FunctionLowering<'_> {
             for (pointer, offset) in [(*left, *right), (*right, *left)] {
                 if let Some(Inst::Const { bits, .. }) = self.defining(func, offset) {
                     if let Ok(offset) = i32::try_from(*bits as i64) {
-                        note(ADDRESS_FOLDED);
+                        note(&ADDRESS[ADDRESS_FOLDED]);
                         return (pointer, offset);
                     }
                     too_wide = true;
                 }
             }
-            note(if too_wide {
-                ADDRESS_OFFSET_TOO_WIDE
-            } else {
-                ADDRESS_OFFSET_NOT_CONSTANT
-            });
+            note(
+                &ADDRESS[if too_wide {
+                    ADDRESS_OFFSET_TOO_WIDE
+                } else {
+                    ADDRESS_OFFSET_NOT_CONSTANT
+                }],
+            );
         } else {
-            note(ADDRESS_NOTHING_TO_FOLD);
+            note(&ADDRESS[ADDRESS_NOTHING_TO_FOLD]);
         }
         (address, 0)
     }
@@ -1088,14 +1077,17 @@ impl FunctionLowering<'_> {
                 alignas,
                 ..
             } => {
-                // **The count `11.4b` needs before it designs anything**: a named slot that reaches the back
-                // end is a local that stayed in memory, and it is the only kind a `DW_OP_fbreg` describes
-                // exactly. Everything `mem2reg` promoted lives in a register and needs a location *list*.
-                if name.is_some() {
-                    note_slot(SLOT_NAMED);
-                } else {
-                    note_slot(SLOT_TEMPORARY);
-                }
+                // **What survives `mem2reg`, counted.** A named slot here is a local that stayed in memory,
+                // and the only kind a `DW_OP_fbreg` location describes exactly; everything promoted lives in a
+                // register and needs a location *list*. `XCC_LOCALS` prints it, because the answer decides how
+                // much of a debugger's view is worth building (`M225`).
+                note(
+                    &SLOTS[if name.is_some() {
+                        SLOT_NAMED
+                    } else {
+                        SLOT_TEMPORARY
+                    }],
+                );
                 let size = self.types.size_of(*ty).ok_or_else(|| NotYet {
                     message: format!("a local of incomplete type {}", self.types.describe(*ty)),
                     span,
