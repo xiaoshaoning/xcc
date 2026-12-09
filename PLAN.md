@@ -1978,12 +1978,31 @@ and it is the only thing that makes an MSF writer worth weeks. Everything short 
 
 | tool | path | what it answers |
 |---|---|---|
-| `llvm-pdbutil` 21.1.8 | `/c/msys64/ucrt64/bin/llvm-pdbutil.exe` | `dump --obj .debug$S` as a spec, `dump --summary/file-headers/types/modules/...` on any PDB, and **`verify`** |
+| `llvm-pdbutil` 21.1.8 | `/c/msys64/ucrt64/bin/llvm-pdbutil.exe` | `dump --obj .debug$S` as a spec; `dump` each stream of a PDB; `pdb2yaml` for a structural diff; `yaml2pdb` to build one from YAML |
 | MSVC `link.exe` 14.44 | `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\link.exe` | the reference PDB writer for the same input |
 | `cl.exe`, `clang-cl.exe` | same directory; `/c/msys64/ucrt64/bin/clang-cl.exe` | reference objects carrying `.debug$S`/`.debug$T` |
 
 **Trap, recorded because it cost a probe**: `which link.exe` answers `/usr/bin/link.exe`, which is coreutils `link`.
 The MSVC one lives only under `Program Files (x86)`, is not on `PATH`, and must be called by absolute path.
+
+**And a second trap, found by running the tool instead of citing it**: **`llvm-pdbutil verify` does not exist** in LLVM
+21.1.8 - the subcommands are `bytes`, `diadump`, `dump`, `explain`, `export`, `merge`, `pdb2yaml`, `pretty` and
+`yaml2pdb`. A plan that names a validator which is not installed has no gate at all, so the gate for everything
+below is the honest one: **`pdb2yaml --all` must succeed and its output must equal the reference PDB's, stream by
+stream** - and a deliberately corrupted copy must make it fail, or "it passed" means nothing. Both halves were run
+on a reference PDB before this paragraph was written: `--all` gives 12 239 238 bytes of YAML with
+`NumStreams: 8`, and the same file truncated to 200 000 bytes exits 1 with *"the PDB file is corrupt. File size is
+not a multiple of block size"*.
+
+**`--all` is not optional**: without it the same PDB yields 276 bytes of YAML saying `NumStreams: 0` - the MSF shell
+and no streams - so a gate on the default output would pass while every stream was garbage. A skip that cannot be
+told from a pass, in the one place the whole milestone is checked. The real consumer, WinDbg or Visual Studio, is
+the last word after that.
+
+Reference shape, measured on a PDB already on this machine
+(`.../MSVC/14.44.35207/lib/x86/libconcrt.i386.pdb`, 2 363 392 bytes): `Block Size: 4096`, `Number of blocks: 577`,
+`Number of streams: 8`, plus `Signature`, `Age`, `GUID` and `Features` in the superblock. That is a shape to match,
+not the size ratchet - the ratchet comes from A4's fixture PDB.
 
 ### Prerequisite that is easy to miss: structured debug types
 
@@ -2001,8 +2020,9 @@ empty before CodeView is built on it.
 
 ### Phase A - `.debug$S` and `.debug$T` in the object (the cheap half)
 
-- [ ] **A1** A `codeview` module: `CV_SIGNATURE_C13`, subsections `{kind, length}`, `S_STRINGTABLE`,
-      `S_FILECHKSMS`, `S_LINES` per file (offset + line flags, checksum), `S_COMPILE3`.
+- [ ] **A1** A `codeview` module: `CV_SIGNATURE_C13`, subsections `{kind, length}`, `DEBUG_S_STRINGTABLE`,
+      `DEBUG_S_FILECHKSMS`, `DEBUG_S_LINES` per file (offset + line flags, checksum), `DEBUG_S_SYMBOLS` with
+      `S_COMPILE3`.
       Gate: `llvm-pdbutil dump --obj` prints our line table, and `llvm-pdbutil pretty` maps an address to the
       source line we meant.
 - [ ] **A2** Symbols: `S_GPROC32`/`S_LPROC32` per function with code range and **parent/child/end offsets**, `S_LOCAL`
@@ -2012,7 +2032,7 @@ empty before CodeView is built on it.
 - [ ] **A3** `.debug$T`: the structured types, `LF_PROCEDURE`, `LF_ARGLIST`, `LF_STRUCTURE`, `LF_POINTER`, with
       forward references where a type refers to itself.
       Gate: `llvm-pdbutil dump --obj --types` on our object and on `clang-cl /Z7`'s object agree on the *records we
-      claim to support*, and `link /DEBUG` builds a PDB that `llvm-pdbutil verify` passes.
+      claim to support*, and `link /DEBUG` builds a PDB that `llvm-pdbutil pdb2yaml` reads end to end.
 - [ ] **A4** Measure the reference before writing anything: PDB size and type/symbol counts for a real fixture
       (sqlite) built by `clang-cl /Z7` + `link /DEBUG`, next to the DWARF size we already know (977 468 bytes,
       23% of the object). That number is the ratchet Phase B is held to.
@@ -2023,21 +2043,27 @@ diffed, instead of a format specification read once and misremembered.
 
 ### Phase B - the MSF writer, in the order that keeps every step verifiable
 
-Each step ends at a PDB that `llvm-pdbutil verify` accepts; that gate is why the phases are in this order rather
-than "write the container last".
+Each step ends at a PDB that `pdb2yaml` reads end to end and whose YAML matches the reference's for the streams
+that step writes - **and at a corrupted copy that it refuses**, because a reader that shrugs at garbage cannot tell
+a good file from a bad one. That gate is why the phases are in this order rather than "write the container last".
 
-- [ ] **B1** MSF container: 4096-byte pages, superblock (magic `Microsoft C/C++ MSF 7.00`, page size, FPM map
-      address, stream count, stream directory), FPM1/FPM2 bitmaps, stream directory with sizes.
-      Gate: a PDB with one empty stream verifies; growing a stream past one page verifies too.
+- [ ] **B1** MSF container: 4096-byte pages, superblock (magic `Microsoft C/C++ MSF 7.00`, block size, free-block
+      map block, number of blocks, directory byte count, block map address), FPM1/FPM2 bitmaps, stream directory
+      with sizes.
+      Gate: a PDB with one stream dumps with the block size and stream count we wrote, and `pdb2yaml` reads it;
+      growing that stream past one page still does.
 - [ ] **B2** TPI stream: header (`Version 20040203`), type records with hashing, dedup, `TypeIndex` allocation,
       forward references resolved in a second pass.
-      Gate: `llvm-pdbutil dump --types` round-trips our records; the type hash of a known record matches the one
-      LLVM computes for the same input (this is the only step where a *hash* must agree, not just a shape).
+      Gate: `llvm-pdbutil dump --types` round-trips our records, and `pdb2yaml` on our PDB matches the reference's
+      type stream modulo the types we do not emit; the type hash of a known record matches the one LLVM computes
+      for the same input (this is the only step where a *hash* must agree, not just a shape).
 - [ ] **B3** DBI stream: module list, section contributions, the four optional substreams, per-module symbol
       streams holding the same records A2 emitted plus cross-scope imports.
-      Gate: `llvm-pdbutil dump --modules --symbols` shows the tree; a breakpoint set by *line* resolves.
-- [ ] **B4** GSI and publics: the name hash table so `x sqlite3_open` works by name.
-      Gate: `llvm-pdbutil dump --globals --publics` lists our symbols; WinDbg's `x` finds one.
+      Gate: `llvm-pdbutil dump --modules --symbols` shows the tree, `pdb2yaml` reads it, and a breakpoint set by
+      *line* resolves in WinDbg.
+- [ ] **B4** The **publics** stream (the name hash that makes WinDbg's `x sqlite3_open` answer) and the **GSI**
+      stream (the same index over the module symbols the DBI stream carries - two streams, not one job).
+      Gate: `llvm-pdbutil dump --globals --publics` lists our symbols and WinDbg's `x` finds one.
 - [ ] **B5** `/names` stream and string table; `S_OBJNAME` for each object.
       Gate: `llvm-pdbutil dump --string-table` prints what we put in.
 - [ ] **B6** PE wiring: `.debug` section with the `RSDS` record (signature, **GUID derived from a hash of the
@@ -2060,10 +2086,6 @@ than "write the container last".
 line records and column info. Each needs a mechanism this compiler does not have, and none is reached by any
 measurement above.
 
-**CodeView/PDB is not a separate capability** - it is the same facts in `link.exe`'s format (`.debug$S` for
-lines and symbols, `.debug$T` for types, which `link /DEBUG` turns into a PDB). It is worth doing only after
-the DIEs above exist, because half of it is a re-encoding of the other half.
-
-**Not in scope, and named so it is not re-litigated**: an optimiser at level 2 (the size is 2.98x
-`clang -O2`'s and the runtime is mixed), SIMD, inlining, the four Cranelift gaps at levels 0/1, and the
+**Not in scope, and named so it is not re-litigated**: an optimiser at level 2 (the size is 2.939x
+`clang -O2`'s, measured over 446 programs, and the runtime is mixed), SIMD, inlining, the four Cranelift gaps at levels 0/1, and the
 diagnostic-quality work - each is a demand that has not been measured.

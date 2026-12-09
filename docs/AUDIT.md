@@ -852,6 +852,43 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M243 - 2026-12-01 - the plan named a validator that does not exist
+
+The `M11.5` plan was written, then reviewed by running its own tools instead of citing them. Three of its facts were
+wrong and one paragraph was already dead.
+
+**`llvm-pdbutil verify` does not exist.** It was the gate for *every* step of Phase B - "each step ends at a PDB
+`verify` accepts" - and LLVM 21.1.8 answers `Unknown subcommand 'verify'`. The subcommands are `bytes`, `diadump`,
+`dump`, `explain`, `export`, `merge`, `pdb2yaml`, `pretty`, `yaml2pdb`. A plan whose only gate is a command that is
+not installed has no gate, and this one had been committed in that state.
+
+The replacement was measured before it was written:
+
+```text
+pdb2yaml --all  reference.pdb  ->  exit 0, 12 239 238 bytes, NumStreams: 8
+pdb2yaml        reference.pdb  ->  exit 0,        276 bytes, NumStreams: 0     <- the whole file is the shell
+pdb2yaml --all  truncated.pdb  ->  exit 1, "The PDB file is corrupt. File size is not a multiple of block size"
+```
+
+So `--all` is not decoration: without it the same PDB produces a YAML document that says it has **zero streams**, and
+a gate on that output would pass while every stream was garbage. **A skip that cannot be told from a pass**, in the
+one place the milestone is checked - the defect class this project has a rule against, found by running the command
+rather than remembering it.
+
+**Two naming errors, both the kind that survive review**: the subsections were called `S_STRINGTABLE` and
+`S_FILECHKSMS`; `S_*` is a *symbol record* and the subsection kinds are `DEBUG_S_STRINGTABLE`, `DEBUG_S_FILECHKSMS`,
+`DEBUG_S_LINES`, `DEBUG_S_SYMBOLS`. And "GSI and publics: the name hash table" conflated two streams with one job -
+publics is what WinDbg's `x` reads, GSI indexes the module symbols the DBI stream carries.
+
+**The paragraph this section replaced was both duplicated and stale**: it said CodeView "is worth doing only after
+the DIEs above exist" - which they now do, `M221` to `M242` - and it restated the section's opening. Deleted.
+
+**And one number written twice disagreed with itself**: the same file said the code size was `2.98x` `clang -O2`'s
+while `README.md` and the ratchet say 2.939x over 446 programs. Corrected in `PLAN.md`.
+
+No code changed. The lesson is the plan's own: **a gate has to be run once before it can be trusted**, and a
+document is code's equal in needing an enforcer.
+
 ### M242 - 2026-12-01 - a name assigned twice is two stretches, not one lie
 
 The last of the three gaps `M240` review 2 named, and the only one that needed a different shape. Provenance
