@@ -852,6 +852,29 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M241 review - 2026-12-01 - the row one commit behind, and two parameters measured
+
+The release row said a parameter "has no DIE yet". True when it was written, false one commit later, and the commit
+that made it false did not touch the sentence. Re-measured on a function with two parameters and no locals:
+
+```text
+int f(int a, int b) { return a * b; }
+(gdb) ptype a  ->  type = int
+(gdb) ptype b  ->  type = int
+```
+
+The row now states the rule behind `ptype` instead of a list that has to be maintained: **a name answers when it has
+a location.** A global has one, a parameter has one, a local whose address escapes has one, a local assigned once has
+one. A name assigned twice does not - that is the remaining gap - and a value with no location has a DIE that no
+debugger will answer a name for, which `clang -O2` shares.
+
+No code changed in this review. The lesson is one this arc keeps re-learning at a cost of one commit each time:
+**a fact written in two places disagrees with itself at the first change**, and this time the second place was the
+documentation that exists to be read by people who will not read the code.
+
+Gates unchanged and re-run: 243 unit, 58 parse, 65 exe, 19 real, 6 invalid, 8 x64, 41 CLI, 5 hostile; `--verify`
+`No errors`; fmt and clippy clean with and without `--features allocation-count`.
+
 ### M241 - 2026-12-01 - a parameter is not a local
 
 `M240` review 2 named three reasons `ptype` failed and put the parameter second. It is the *cheap* one, because a
