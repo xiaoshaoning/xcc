@@ -386,7 +386,7 @@ fn abbrev() -> Vec<u8> {
             (AT_FRAME_BASE, FORM_EXPRLOC),
         ],
     );
-    // 5: the same object with a location *list* - `DW_AT_location` is an offset into `.debug_loc` rather than an
+    // 5: the same object with a location *list* - `DW_AT_location` is an offset into `.debug_loclists` rather than an
     // expression, which is what lets a value move between registers as the function runs.
     declaration(
         &mut bytes,
@@ -542,16 +542,18 @@ fn info(
             varint(&mut body, expression.len() as u64);
             body.extend_from_slice(&expression);
         }
-        // **The promoted ones come last, and their location is a list.** `DW_AT_location` with
-        // `DW_FORM_sec_offset` names an offset into `.debug_loc`, where one entry says "from this address to that
-        // one, in this register" and a zero pair ends the list (`M11.4c`).
+        // **The promoted ones come last.** A value with a home over a range is a *location list*: `DW_AT_location`
+        // with `DW_FORM_sec_offset` names an offset into `.debug_loclists`, where one entry says "from this address
+        // to that one, in this register" and a zero kind ends the list. A value with neither is the same DIE
+        // without `DW_AT_location` at all, which is how another compiler spells the same thing (`M11.4c`).
         for local in &function.promoted {
             // **The register is resolved before anything is written.** The first version wrote the list's two
             // addresses and *then* discovered the register had no DWARF number, and the `continue` left an
             // unterminated list in the section - which is one reader error per such variable, 57 of them on a
             // program with a CRT (`M235`).
-            // A local with no home still gets its DIE; only a register DWARF cannot name is dropped, because a
-            // list that names the wrong register is worse than one that says nothing.
+            // **Nothing is dropped.** A register DWARF has no number for makes the value look like one with no
+            // home - a DIE with a name and a type - because a list naming the wrong register would be worse than
+            // the silence it replaces.
             let location = local.location.and_then(|location| {
                 dwarf_register(location.register)
                     .map(|register| (register, location.start, location.end))
@@ -568,17 +570,15 @@ fn info(
             // while a `.debug_loclists` list addressed this way is accepted (`M236`).
             if let Some((register, start, end)) = location {
                 body.extend_from_slice(&(loc.len() as u32).to_le_bytes());
-                {
-                    loc.push(DW_LLE_START_END);
-                    loc.extend_from_slice(&start.to_le_bytes());
-                    loc.extend_from_slice(&end.to_le_bytes());
-                    // **One byte of expression**: `DW_OP_reg0` + n carries its register in the opcode and has no
-                    // operand. Declaring two read the terminator as part of the expression and left the list
-                    // unterminated - the same off-by-one the constructed control had (`M236`).
-                    loc.push(1);
-                    loc.push(DW_OP_REG0 + register);
-                    loc.push(DW_LLE_END_OF_LIST);
-                }
+                loc.push(DW_LLE_START_END);
+                loc.extend_from_slice(&start.to_le_bytes());
+                loc.extend_from_slice(&end.to_le_bytes());
+                // **One byte of expression**: `DW_OP_reg0` + n carries its register in the opcode and has no
+                // operand. Declaring two read the terminator as part of the expression and left the list
+                // unterminated - the same off-by-one the constructed control had (`M236`).
+                loc.push(1);
+                loc.push(DW_OP_REG0 + register);
+                loc.push(DW_LLE_END_OF_LIST);
             }
         }
         varint(&mut body, 0); // end of the function's children

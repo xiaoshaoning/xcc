@@ -852,6 +852,26 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M240 review 4 - 2026-12-01 - four facts left behind, and a block nobody needed
+
+Reviewing the commit that removed the empty list, four statements in that file had stopped being true, and one piece
+of structure had no reason to exist:
+
+- the loop still said **"their location is a list"**, which is the sentence the commit was there to make false;
+- it named **`.debug_loc`**, the section this emitter stopped writing in `M236`;
+- it said **"only a register DWARF cannot name is dropped"** - nothing is dropped any more, and the DIE keeps its
+  name and type when the register has no number;
+- the abbreviation table's own comment for code 5 said `.debug_loc` as well;
+- and the `if let` around the list's bytes carried a **bare block** left over from the patch that deleted the other
+  arm. No meaning, one more level of indentation, exactly the kind of thing a later reader interprets as deliberate.
+
+Each is small. Together they are the same failure: a fact written down in five places, four of which the change did
+not visit. The code was right after the previous commit - `--verify` `No errors`, `ptype b` answering - and every
+one of these sentences would have sent the next reader to the wrong file or the wrong behaviour.
+
+Re-measured after the edit: `--verify` `No errors` on the image, `ptype b` -> `type = int` on the program whose
+local has a location. Gates: 242 unit, 58 parse, 65 exe, 19 real, 8 x64, 41 CLI, 5 hostile; fmt and clippy clean.
+
 ### M240 review 3 - 2026-12-01 - gap 3 was not a defect, and the oracle said so first
 
 `M240` review 2 ranked three gaps and put "one that does have a DIE still does not resolve" first because it was the
