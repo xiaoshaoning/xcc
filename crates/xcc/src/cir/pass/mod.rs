@@ -304,11 +304,12 @@ mod tests {
     }
 
     #[test]
-    fn a_single_store_local_is_recorded_as_the_value_it_became() {
+    fn a_local_is_recorded_with_every_value_it_took() {
         // **The provenance `11.4c` needs, gated where it can be seen.** A local with one store becomes one value,
-        // and the debug information is that value's own location list; a local stored twice becomes several values
-        // and is deliberately not recorded. Both directions, because a rule that keeps everything and a rule that
-        // keeps nothing would each pass a test with one case in it.
+        // and the debug information is that value's own location list; a local stored twice becomes *several*
+        // values, and a location list has an entry per stretch - so it is recorded with two, not dropped
+        // (`M242`). Both directions, because a rule that keeps everything and a rule that keeps nothing would each
+        // pass a test with one case in it.
         let (module, names) = promoted_module("int f(void) { int x = 7; return x; }");
         let function = &module.funcs[0];
         assert_eq!(
@@ -323,14 +324,20 @@ mod tests {
         );
 
         let (module, names) = promoted_module("int f(int n) { int x = 1; x = n; return x; }");
-        assert!(
-            module.funcs[0].variables.is_empty(),
-            "a local stored twice is several values, so it is not recorded: {:?}",
-            module.funcs[0]
-                .variables
+        let recorded = &module.funcs[0].variables;
+        assert_eq!(
+            recorded.len(),
+            1,
+            "a local stored twice is still one variable: {:?}",
+            recorded
                 .iter()
                 .map(|variable| names.resolve(variable.name))
                 .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            recorded[0].values.len(),
+            2,
+            "with two values, one per store - the stretches its location list needs"
         );
     }
 

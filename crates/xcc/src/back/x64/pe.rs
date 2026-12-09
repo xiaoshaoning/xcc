@@ -551,11 +551,15 @@ impl<'a> Program<'a> {
                     // version moved only `low_pc`, leaving 57 location lists describing addresses the loader
                     // never uses (`M235`). One closure, so a kind of value added later cannot be forgotten.
                     let moved = |local: &dwarf::PromotedVariable| dwarf::PromotedVariable {
-                        location: local.location.map(|location| dwarf::VariableLocation {
-                            start: base + function.low_pc + location.start,
-                            end: base + function.low_pc + location.end,
-                            ..location
-                        }),
+                        locations: local
+                            .locations
+                            .iter()
+                            .map(|location| dwarf::VariableLocation {
+                                start: base + function.low_pc + location.start,
+                                end: base + function.low_pc + location.end,
+                                ..*location
+                            })
+                            .collect(),
                         ..local.clone()
                     };
                     dwarf::FunctionDebug {

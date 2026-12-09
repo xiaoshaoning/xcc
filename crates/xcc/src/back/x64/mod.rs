@@ -762,7 +762,7 @@ pub struct PromotedLocal {
     /// The virtual register the value was lowered to, if it has one: a constant carried inside the instruction
     /// that reads it never gets a register, and a local whose value is a constant is still a local a debugger
     /// should be able to name (`M238`).
-    pub value: Option<VReg>,
+    pub values: Vec<VReg>,
 }
 
 /// Lower a whole translation unit to a COFF object, or say what is not lowered - and, when asked,

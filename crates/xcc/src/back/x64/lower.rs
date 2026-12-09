@@ -119,13 +119,14 @@ fn lower_function(
             .variables
             .iter()
             .map(|variable| {
-                // **A value with no register is still a variable**: the debug information records it with an
-                // type and no location, so its type survives (`M238`).
-                let value = lowerer
-                    .regs
-                    .get(variable.value.0 as usize)
-                    .copied()
-                    .flatten();
+                // **The values it took, resolved to registers.** A value with no register contributes no stretch -
+                // it was carried inside the instruction that read it - so the list describes the stretches that
+                // exist rather than inventing one for the rest (`M242`).
+                let values = variable
+                    .values
+                    .iter()
+                    .filter_map(|value| lowerer.regs.get(value.0 as usize).copied().flatten())
+                    .collect();
                 let (encoding, width) =
                     dwarf::encoding_of(types, variable.ty).unwrap_or((dwarf::DW_ATE_ADDRESS, 8));
                 super::PromotedLocal {
@@ -133,7 +134,7 @@ fn lower_function(
                     type_label: types.describe_with(variable.ty, names),
                     size: width,
                     encoding,
-                    value,
+                    values,
                 }
             })
             .collect(),
@@ -150,11 +151,13 @@ fn lower_function(
                     type_label: types.describe_with(parameter.ty, names),
                     size: width,
                     encoding,
-                    value: lowerer
+                    values: lowerer
                         .regs
                         .get(parameter.value.0 as usize)
                         .copied()
-                        .flatten(),
+                        .flatten()
+                        .into_iter()
+                        .collect(),
                 })
             })
             .collect(),

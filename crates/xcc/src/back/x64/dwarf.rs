@@ -180,7 +180,29 @@ pub(crate) fn location_range(
     (start < end).then(|| (address(start + 1), address(end + 1)))
 }
 
-/// A local that lives in a register over a stretch of the function - one entry of a location list.
+/// **One entry where one entry will do**: adjacent stretches in the *same* register are one stretch, and a name
+/// assigned twice in a row was being described by two entries saying the same thing - `RBX` from `0xefe9` to
+/// `0xeffd` and again from `0xeffd` to `0xf015` (`M242`). A reader of a location list should not have to merge
+/// entries to learn where a variable lives.
+pub(crate) fn coalesced(mut locations: Vec<VariableLocation>) -> Vec<VariableLocation> {
+    locations.sort_by_key(|location| (location.start, location.end));
+    let mut merged: Vec<VariableLocation> = Vec::with_capacity(locations.len());
+    for location in locations {
+        match merged.last_mut() {
+            // `<=` and not `<`: a value written and rewritten at the same address leaves an empty stretch between
+            // the two, and that gap is not a place the variable was somewhere else.
+            Some(previous)
+                if previous.register == location.register && location.start <= previous.end =>
+            {
+                previous.end = previous.end.max(location.end);
+            }
+            _ => merged.push(location),
+        }
+    }
+    merged
+}
+
+/// A local that lives in a register over a stretch of the function - one entry of a location list./// A local that lives in a register over a stretch of the function - one entry of a location list.
 #[derive(Debug, Clone)]
 pub(crate) struct PromotedVariable {
     pub name: String,
@@ -190,7 +212,7 @@ pub(crate) struct PromotedVariable {
     /// **`None` means the value has no location, and the DIE is still written** - carrying a name and a type and
     /// no `DW_AT_location` at all, which is how `clang -O2` describes the same situation and what a debugger reads
     /// as "optimized out" (`M240` review 3). Skipping the DIE instead lost the type as well (`M238`).
-    pub location: Option<VariableLocation>,
+    pub locations: Vec<VariableLocation>,
 }
 
 /// Where a promoted value is, and over which addresses - the two facts that make a location list entry, kept
@@ -594,17 +616,23 @@ fn info(
             // **Nothing is dropped.** A register DWARF has no number for makes the value look like one with no
             // home - a DIE with a name and a type - because a list naming the wrong register would be worse than
             // the silence it replaces.
-            let location = local.location.and_then(|location| {
-                dwarf_register(location.register)
-                    .map(|register| (register, location.start, location.end))
-            });
+            // **Each stretch whose register DWARF can name becomes one entry.** A stretch it cannot name is left
+            // out rather than mislabelled, which is why this filters instead of failing (`M235`, `M242`).
+            let locations: Vec<(u8, u64, u64)> = local
+                .locations
+                .iter()
+                .filter_map(|location| {
+                    dwarf_register(location.register)
+                        .map(|register| (register, location.start, location.end))
+                })
+                .collect();
             varint(
                 &mut body,
-                match (parameter, location.is_some()) {
-                    (false, true) => 5,
-                    (false, false) => 6,
-                    (true, true) => 7,
-                    (true, false) => 8,
+                match (parameter, locations.is_empty()) {
+                    (false, false) => 5,
+                    (false, true) => 6,
+                    (true, false) => 7,
+                    (true, true) => 8,
                 },
             );
             text(&mut body, &local.name);
@@ -616,16 +644,18 @@ fn info(
             // **DWARF 5, and the offset is absolute in the section** - a constructed control showed this
             // reader wants exactly that: `.debug_loc` in a version-4 unit is not implemented for COFF at all,
             // while a `.debug_loclists` list addressed this way is accepted (`M236`).
-            if let Some((register, start, end)) = location {
+            if !locations.is_empty() {
                 body.extend_from_slice(&(loc.len() as u32).to_le_bytes());
-                loc.push(DW_LLE_START_END);
-                loc.extend_from_slice(&start.to_le_bytes());
-                loc.extend_from_slice(&end.to_le_bytes());
-                // **One byte of expression**: `DW_OP_reg0` + n carries its register in the opcode and has no
-                // operand. Declaring two read the terminator as part of the expression and left the list
-                // unterminated - the same off-by-one the constructed control had (`M236`).
-                loc.push(1);
-                loc.push(DW_OP_REG0 + register);
+                for (register, start, end) in locations {
+                    loc.push(DW_LLE_START_END);
+                    loc.extend_from_slice(&start.to_le_bytes());
+                    loc.extend_from_slice(&end.to_le_bytes());
+                    // **One byte of expression**: `DW_OP_reg0` + n carries its register in the opcode and has no
+                    // operand. Declaring two read the terminator as part of the expression and left the list
+                    // unterminated - the same off-by-one the constructed control had (`M236`).
+                    loc.push(1);
+                    loc.push(DW_OP_REG0 + register);
+                }
                 loc.push(DW_LLE_END_OF_LIST);
             }
         }
@@ -979,11 +1009,11 @@ mod tests {
                 // `rcx`, by the encoding number this back end uses: DWARF calls it 2, not 1. The first
                 // version of this test used `rbx`, whose two numbers agree, so it could not see the
                 // difference - and every other register would have been mislabelled.
-                location: Some(VariableLocation {
+                locations: vec![VariableLocation {
                     register: 1,
                     start: 0x1004,
                     end: 0x100c,
-                }),
+                }],
             }],
             parameters: Vec::new(),
         };
@@ -1085,7 +1115,7 @@ mod tests {
                 type_label: "int".to_owned(),
                 size: 4,
                 encoding: DW_ATE_SIGNED,
-                location: None,
+                locations: Vec::new(),
             }],
             parameters: Vec::new(),
         };
@@ -1116,33 +1146,62 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_stretches_in_one_register_are_one_entry() {
+        let at = |start, end, register| VariableLocation {
+            register,
+            start,
+            end,
+        };
+        assert_eq!(
+            coalesced(vec![at(0x10, 0x20, 3), at(0x20, 0x30, 3)]),
+            vec![at(0x10, 0x30, 3)],
+            "a value written twice in a row is one stretch, not two saying the same thing"
+        );
+        assert_eq!(
+            coalesced(vec![at(0x10, 0x20, 3), at(0x20, 0x30, 4)]),
+            vec![at(0x10, 0x20, 3), at(0x20, 0x30, 4)],
+            "a change of register is a genuine boundary"
+        );
+        assert_eq!(
+            coalesced(vec![at(0x20, 0x30, 3), at(0x10, 0x20, 3)]),
+            vec![at(0x10, 0x30, 3)],
+            "and the stretches are put in program order before they are merged"
+        );
+        assert_eq!(
+            coalesced(vec![at(0x10, 0x20, 3), at(0x18, 0x30, 3)]),
+            vec![at(0x10, 0x30, 3)],
+            "an overlap is one stretch too"
+        );
+    }
+
+    #[test]
     fn a_parameter_is_its_own_tag_and_comes_before_the_locals() {
         // **A parameter is not a local.** It arrived in a register and was never assigned, so a debugger lists it
         // apart from the variables - and `DW_TAG_formal_parameter` is how one says that. Measured in `gdb`:
         // `ptype n` answered `type = int` for a parameter whose value has a register (`M241`).
-        let parameter = |name: &str, location| PromotedVariable {
+        let parameter = |name: &str, locations| PromotedVariable {
             name: name.to_owned(),
             type_label: "int".to_owned(),
             size: 4,
             encoding: DW_ATE_SIGNED,
-            location,
+            locations,
         };
         let function = FunctionDebug {
             name: "f".to_owned(),
             low_pc: 0x1000,
             high_pc: 0x1010,
             locals: Vec::new(),
-            promoted: vec![parameter("local", None)],
+            promoted: vec![parameter("local", Vec::new())],
             parameters: vec![
                 parameter(
                     "n",
-                    Some(VariableLocation {
+                    vec![VariableLocation {
                         register: 0,
                         start: 0x1000,
                         end: 0x1008,
-                    }),
+                    }],
                 ),
-                parameter("m", None),
+                parameter("m", Vec::new()),
             ],
         };
         let sections = sections(

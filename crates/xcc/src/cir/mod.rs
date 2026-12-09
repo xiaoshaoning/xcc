@@ -706,8 +706,10 @@ pub struct VariableDebug {
     pub name: crate::intern::Symbol,
     /// Its type, for the debugger's type table.
     pub ty: TypeId,
-    /// The value its single store wrote.
-    pub value: Value,
+    /// **Every value it took**, in the order they were written: one for a local assigned once, several for a name
+    /// assigned again. A debugger's location list has an entry per stretch, so a name that became three values is
+    /// three ranges rather than one range that would be wrong for two thirds of the function (`M242`).
+    pub values: Vec<Value>,
 }
 
 impl Func {

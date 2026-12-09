@@ -302,41 +302,39 @@ pub(crate) fn assemble(
         // declarations reach the CU even where their values cannot. A debugger still refuses to *name* such a
         // variable, and does so for `clang -O2` too (`M240` review 3).
         let describe = |local: &super::PromotedLocal| {
-            let register = local
-                .value
-                .and_then(|value| match allocation.live_location(value) {
-                    Some(regalloc::Location::Register(register)) => Some(register.0),
-                    _ => None,
-                });
-            let range = local
-                .value
-                .and_then(|value| allocation.ranges.get(value.0 as usize).copied().flatten());
             let address = |index: usize| -> u64 {
                 encoded
                     .lines
                     .get(index)
                     .map_or(encoded.code.len() as u64, |(at, _)| u64::from(*at))
             };
-            // **No sentinel numbers**: "in this register over these addresses" is one value or it is absent, so a
-            // caller cannot read an address that was never computed.
-            let location = match (register, range) {
-                (Some(register), Some(range)) => {
-                    dwarf::location_range(range, address).map(|(start, end)| {
-                        dwarf::VariableLocation {
-                            register,
-                            start,
-                            end,
-                        }
+            // **One entry per value**, in the order the values were written: a name assigned once has one, a name
+            // assigned again has several, and a value with no home or no extent contributes none. A stretch that
+            // is left out says "not available then", which is true; a stretch filled in with the previous value
+            // would not be (`M242`).
+            let locations = local
+                .values
+                .iter()
+                .filter_map(|value| {
+                    let register = match allocation.live_location(*value) {
+                        Some(regalloc::Location::Register(register)) => register.0,
+                        _ => return None,
+                    };
+                    let range = allocation.ranges.get(value.0 as usize).copied().flatten()?;
+                    let (start, end) = dwarf::location_range(range, address)?;
+                    Some(dwarf::VariableLocation {
+                        register,
+                        start,
+                        end,
                     })
-                }
-                _ => None,
-            };
+                })
+                .collect();
             dwarf::PromotedVariable {
                 name: local.name.clone(),
                 type_label: local.type_label.clone(),
                 size: local.size,
                 encoding: local.encoding,
-                location,
+                locations: dwarf::coalesced(locations),
             }
         };
         if !function.dynamic_stack {

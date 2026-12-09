@@ -852,6 +852,42 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M242 - 2026-12-01 - a name assigned twice is two stretches, not one lie
+
+The last of the three gaps `M240` review 2 named, and the only one that needed a different shape. Provenance
+recorded **one value** per name because `mem2reg` only kept the single-store ones: 4 936 of `sqlite3.c`'s 8 529
+named slots. The other 3 243 - the majority of the ones still absent - were skipped because one range cannot
+describe two values, and a single range would have been wrong for most of the function.
+
+A location list is already a list, so the fix is the shape the format wanted:
+
+```text
+int a = n * 2; sink(a); a = a * 3; sink(a);
+DW_AT_name ("a")
+DW_AT_location [0x14000efe9, 0x14000f015): DW_OP_reg3 RBX
+(gdb) print a  ->  10        at the first use
+```
+
+Four places, one meaning each: `VariableDebug.values` is every value `mem2reg` saw stored (a `stored` vector, because
+`stores` keeps only the last value per *block* and an edge is not a debugger); `PromotedLocal.values` is those
+resolved to registers; `PromotedVariable.locations` is the stretches the allocator can actually describe; and one
+`DW_LLE_start_end` per stretch, terminated once.
+
+**A value with no stretch contributes none, and that is the point**: it was carried inside the instruction that read
+it, so saying nothing is true where a range borrowed from the previous value would not be.
+
+**The first list had two entries saying the same thing.** `a = n * 2` then `a = a * 3`, both in `RBX`, produced
+`[0xefe9, 0xeffd) RBX` and `[0xeffd, 0xf015) RBX` - correct, useless. `dwarf::coalesced` merges adjacent and
+overlapping stretches in one register, sorts first so program order is not assumed, and treats `start == end` as
+adjacency because a value rewritten at the same address is not a place the variable was elsewhere.
+
+A test encoded the old rule and had to be rewritten: it asserted "a local stored twice is several values, so it is
+not recorded". It now asserts one variable with two values - the same code, read against the new design, and a
+reminder that a test states a decision rather than discovering one.
+
+Gates: 244 unit, 58 parse, 65 exe, 19 real, 6 invalid, 8 x64, 41 CLI, 5 hostile; `--verify` `No errors`; fmt and
+clippy clean with and without `--features allocation-count`.
+
 ### M241 review - 2026-12-01 - the row one commit behind, and two parameters measured
 
 The release row said a parameter "has no DIE yet". True when it was written, false one commit later, and the commit

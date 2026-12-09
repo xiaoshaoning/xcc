@@ -132,14 +132,15 @@ pub fn run(func: &mut Func, types: &crate::types::Types) -> usize {
                 // value, so the variable *is* that value for its whole live range - which is the case `M232`
                 // measured at 58% of `sqlite3.c`'s named slots. A slot stored twice becomes several values joined
                 // by block parameters, and describing it needs a list per value: absent rather than approximate.
-                if uses.stores_at == 1 {
-                    if let (Some(name), Some((_, value))) =
-                        (slot_names.get(&slot), uses.stores.iter().next())
-                    {
+                // **A name is described whatever its store count**: the values it took are the ranges a
+                // debugger's list needs, and `M232` measured 3 170 named slots in `sqlite3.c` with more than one
+                // store - the majority of the ones that were silently absent (`M242`).
+                if let Some(name) = slot_names.get(&slot) {
+                    if !uses.stored.is_empty() {
                         variables.push(crate::cir::VariableDebug {
                             name: *name,
                             ty: plan.ty,
-                            value: *value,
+                            values: uses.stored.clone(),
                         });
                     }
                 }
@@ -434,6 +435,9 @@ struct SlotUse {
     stores: HashMap<Block, Value>,
     /// How many store instructions name this slot, block by block included.
     stores_at: usize,
+    /// **Every value a store wrote**, in program order - `stores` keeps only the last one per block, which is all an
+    /// edge needs and not enough for a location list (`M242`).
+    stored: Vec<Value>,
     loads: Vec<(Block, Value, Value)>,
 }
 
@@ -448,6 +452,7 @@ fn slot_uses(func: &Func, chains: &HashMap<Value, Value>) -> HashMap<Value, Slot
                         let use_of = uses.entry(slot).or_default();
                         use_of.stores.insert(here, *value);
                         use_of.stores_at += 1;
+                        use_of.stored.push(*value);
                     }
                 }
                 Inst::Load {
