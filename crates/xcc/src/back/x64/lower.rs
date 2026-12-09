@@ -120,7 +120,7 @@ fn lower_function(
             .iter()
             .map(|variable| {
                 // **A value with no register is still a variable**: the debug information records it with an
-                // empty location list, so its type survives (`M238`).
+                // type and no location, so its type survives (`M238`).
                 let value = lowerer
                     .regs
                     .get(variable.value.0 as usize)

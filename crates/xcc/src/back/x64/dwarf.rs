@@ -163,7 +163,7 @@ pub(crate) struct FunctionDebug {
 /// **Where a promoted value's location list is true**: from the operation *after* the one that writes it, because a
 /// breakpoint on the declaration's own line stops at the writing operation, before it has run (`M240`). `None` when
 /// nothing remains after it - a one-operation life has no point where the value is both defined and not yet dead,
-/// and an empty list is the honest answer there.
+/// and then the variable is described with a type and no location at all.
 pub(crate) fn location_range(
     (start, end): (usize, usize),
     address: impl Fn(usize) -> u64,
@@ -182,9 +182,9 @@ pub(crate) struct PromotedVariable {
     pub type_label: String,
     pub size: u8,
     pub encoding: u8,
-    /// **`None` means the value has no location, and the DIE is still written** - with an *empty* location list,
-    /// which is DWARF's way of saying "this variable exists and is not available here". Skipping the DIE instead
-    /// lost the type as well, so `ptype` failed for a variable the source declares (`M238`).
+    /// **`None` means the value has no location, and the DIE is still written** - carrying a name and a type and
+    /// no `DW_AT_location` at all, which is how `clang -O2` describes the same situation and what a debugger reads
+    /// as "optimized out" (`M240` review 3). Skipping the DIE instead lost the type as well (`M238`).
     pub location: Option<VariableLocation>,
 }
 
@@ -399,6 +399,17 @@ fn abbrev() -> Vec<u8> {
             (AT_LOCATION, FORM_SEC_OFFSET),
         ],
     );
+    // 6: **the variable that has no location**, and says so by not carrying `DW_AT_location`. An *empty location
+    // list* looked like the same statement and is not: `gdb` reads it, reports `Symbol b is multi-location:` with
+    // nothing after the colon, and then refuses `ptype b` - a variable that has a DIE and still cannot be named
+    // (`M240` review 3).
+    declaration(
+        &mut bytes,
+        6,
+        DW_TAG_VARIABLE,
+        false,
+        &[(AT_NAME, FORM_STRING), (AT_TYPE, FORM_REF4)],
+    );
     varint(&mut bytes, 0); // no more abbreviations
                            // **Padded to four bytes inside the section, not in the file.** An abbreviation table ends at its zero
                            // code, so trailing zeros are another empty table - legal, and ignored. `llvm-dwarfdump` treated a
@@ -545,7 +556,7 @@ fn info(
                 dwarf_register(location.register)
                     .map(|register| (register, location.start, location.end))
             });
-            varint(&mut body, 5);
+            varint(&mut body, if location.is_some() { 5 } else { 6 });
             text(&mut body, &local.name);
             let index = types
                 .iter()
@@ -555,9 +566,9 @@ fn info(
             // **DWARF 5, and the offset is absolute in the section** - a constructed control showed this
             // reader wants exactly that: `.debug_loc` in a version-4 unit is not implemented for COFF at all,
             // while a `.debug_loclists` list addressed this way is accepted (`M236`).
-            body.extend_from_slice(&(loc.len() as u32).to_le_bytes());
-            match location {
-                Some((register, start, end)) => {
+            if let Some((register, start, end)) = location {
+                body.extend_from_slice(&(loc.len() as u32).to_le_bytes());
+                {
                     loc.push(DW_LLE_START_END);
                     loc.extend_from_slice(&start.to_le_bytes());
                     loc.extend_from_slice(&end.to_le_bytes());
@@ -568,9 +579,6 @@ fn info(
                     loc.push(DW_OP_REG0 + register);
                     loc.push(DW_LLE_END_OF_LIST);
                 }
-                // **An empty list**: the variable is declared and not available anywhere in the function. The type
-                // survives, which is the point - `ptype x` answers even when `print x` cannot (`M238`).
-                None => loc.push(DW_LLE_END_OF_LIST),
             }
         }
         varint(&mut body, 0); // end of the function's children
@@ -1009,6 +1017,50 @@ mod tests {
             location_range((4, 4), address),
             None,
             "a value with no live extent has no range at all"
+        );
+    }
+
+    #[test]
+    fn a_promoted_local_without_a_location_says_so_by_saying_nothing() {
+        // A variable with no home keeps its DIE and loses its `DW_AT_location` - the form `clang -O2` emits for the
+        // same variable. An *empty location list* looked equivalent and is not: `gdb` reads it as
+        // `Symbol b is multi-location:` with nothing after the colon and refuses `ptype b` (`M240` review 3).
+        let function = FunctionDebug {
+            name: "f".to_owned(),
+            low_pc: 0x1000,
+            high_pc: 0x1010,
+            locals: Vec::new(),
+            promoted: vec![PromotedVariable {
+                name: "b".to_owned(),
+                type_label: "int".to_owned(),
+                size: 4,
+                encoding: DW_ATE_SIGNED,
+                location: None,
+            }],
+        };
+        let sections = sections(
+            "t.c",
+            &["t.c".to_owned()],
+            &[],
+            0x1000,
+            0x1010,
+            &[],
+            &[function],
+        );
+        let info = &sections.info;
+        let at = info
+            .windows(2)
+            .position(|window| window == b"b\0")
+            .expect("the variable's name, so the DIE is still written");
+        assert_eq!(
+            info[at - 1],
+            6,
+            "abbreviation 6 - a variable with a name and a type and no location"
+        );
+        assert_eq!(
+            sections.loc.len(),
+            12,
+            "and nothing was added to `.debug_loclists`: the section is its own header alone"
         );
     }
 

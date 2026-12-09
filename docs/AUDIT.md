@@ -852,6 +852,47 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M240 review 3 - 2026-12-01 - gap 3 was not a defect, and the oracle said so first
+
+`M240` review 2 ranked three gaps and put "one that does have a DIE still does not resolve" first because it was the
+only one with no explanation. It has one now, and it is not ours:
+
+```text
+ptype3.c   int f(void) { int b = 2; int c = 3; return b + c; }      b and c fold to constants
+           (gdb) ptype b  ->  No symbol "b" in current context.
+
+ptype4.c   int f(int n) { int b = n + 2; return b; }                b gets a register and a range
+           (gdb) ptype b  ->  type = int
+```
+
+Two runs of the same code path, differing only in whether the value has a location - and the measurement that settles
+it is the second compiler:
+
+```text
+( clang -g -O2 ptype3.c )
+           (gdb) ptype b  ->  No symbol "b" in current context.
+           clang's DIE: DW_AT_name ("b"), DW_AT_decl_file, DW_AT_decl_line, DW_AT_type   - and no DW_AT_location
+```
+
+**`gdb` will not name a variable it cannot place, and it does not name `clang`'s either.** So the third gap was the
+debugger's rule, read as our bug - the arc's recurring defect, this time about somebody else's program.
+
+What it did expose, though, is a form of ours that was invented rather than copied. A variable with no location was
+written as an *empty location list*; `clang` writes the DIE with **no `DW_AT_location` at all**. Ours made `gdb`
+report `Symbol b is multi-location:` with nothing after the colon, which is a debugger describing a form it has no
+words for. The promoted local with no location now uses abbreviation 6 - name and type, nothing else - and the
+`.debug_loclists` section has no entry for it. One abbreviation, one branch fewer, and the same bytes a compiler
+that has been read by every debugger on the planet emits.
+
+The claim that started this review, "`ptype` answers for every declared local", is now replaced by the reason it
+cannot be: **`ptype` answers for a local that has a location**, which is why gaps 1 and 2 - parameters, and names
+assigned more than once - are the real work rather than a cosmetic addition.
+
+Gates: 242 unit, 58 parse, 65 exe, 19 real, 8 x64, 41 CLI; `--verify` `No errors`; fmt and clippy clean with and
+without `--features allocation-count`. The new gate is
+`a_promoted_local_without_a_location_says_so_by_saying_nothing`, mutation-checked: forcing abbreviation 5 fails with
+`left: 5`.
+
 ### M240 review 2 - 2026-12-01 - "answers for every declared local" was three overclaims in one sentence
 
 The `v0.1.27` release row said the empty location list made `ptype` answer "for every declared local". Measured on a

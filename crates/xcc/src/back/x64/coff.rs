@@ -310,9 +310,10 @@ pub(crate) fn assemble(
                     .promoted
                     .iter()
                     .map(|local| {
-                        // **A local with no home is still described**, with an empty location list, so its type
-                        // survives even though its value cannot be read - a debugger that answers `ptype x` and
-                        // refuses `print x` is more useful than one that denies the variable exists (`M238`).
+                        // **A local with no home is still described** - name and type, no `DW_AT_location` - so the
+                        // source's declarations reach the CU even where their values cannot (`M238`). A debugger
+                        // still refuses to *name* such a variable, and does so for `clang -O2` too (`M240`
+                        // review 3): the only way to answer `ptype` for a local is to give it a location.
                         let register =
                             local
                                 .value
