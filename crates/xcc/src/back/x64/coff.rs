@@ -298,6 +298,47 @@ pub(crate) fn assemble(
         // disagree about where a local is. A function that moves `rsp` (a VLA, an `alloca`) is skipped: its
         // frame base stops being constant, and a location that is right for part of a function is worse than
         // none.
+        // **A value with no home is still described** - name and type, no `DW_AT_location` - so the source's
+        // declarations reach the CU even where their values cannot. A debugger still refuses to *name* such a
+        // variable, and does so for `clang -O2` too (`M240` review 3).
+        let describe = |local: &super::PromotedLocal| {
+            let register = local
+                .value
+                .and_then(|value| match allocation.live_location(value) {
+                    Some(regalloc::Location::Register(register)) => Some(register.0),
+                    _ => None,
+                });
+            let range = local
+                .value
+                .and_then(|value| allocation.ranges.get(value.0 as usize).copied().flatten());
+            let address = |index: usize| -> u64 {
+                encoded
+                    .lines
+                    .get(index)
+                    .map_or(encoded.code.len() as u64, |(at, _)| u64::from(*at))
+            };
+            // **No sentinel numbers**: "in this register over these addresses" is one value or it is absent, so a
+            // caller cannot read an address that was never computed.
+            let location = match (register, range) {
+                (Some(register), Some(range)) => {
+                    dwarf::location_range(range, address).map(|(start, end)| {
+                        dwarf::VariableLocation {
+                            register,
+                            start,
+                            end,
+                        }
+                    })
+                }
+                _ => None,
+            };
+            dwarf::PromotedVariable {
+                name: local.name.clone(),
+                type_label: local.type_label.clone(),
+                size: local.size,
+                encoding: local.encoding,
+                location,
+            }
+        };
         if !function.dynamic_stack {
             functions_debug.push(dwarf::FunctionDebug {
                 name: function.name.clone(),
@@ -306,60 +347,11 @@ pub(crate) fn assemble(
                 // **The promoted ones, with the allocator's answer for each value.** A value's home says which
                 // register it is in; its range says over which operations; `Encoded::lines` turns an operation
                 // index into an address, one entry per operation (`M11.4c`).
-                promoted: function
-                    .promoted
-                    .iter()
-                    .map(|local| {
-                        // **A local with no home is still described** - name and type, no `DW_AT_location` - so the
-                        // source's declarations reach the CU even where their values cannot (`M238`). A debugger
-                        // still refuses to *name* such a variable, and does so for `clang -O2` too (`M240`
-                        // review 3): the only way to answer `ptype` for a local is to give it a location.
-                        let register =
-                            local
-                                .value
-                                .and_then(|value| match allocation.live_location(value) {
-                                    Some(regalloc::Location::Register(register)) => {
-                                        Some(register.0)
-                                    }
-                                    _ => None,
-                                });
-                        let range = local.value.and_then(|value| {
-                            allocation.ranges.get(value.0 as usize).copied().flatten()
-                        });
-                        let address = |index: usize| -> u64 {
-                            encoded
-                                .lines
-                                .get(index)
-                                .map_or(encoded.code.len() as u64, |(at, _)| u64::from(*at))
-                        };
-                        // **An empty range is no range**: M231 found the allocator hands out homes for values with
-                        // no live extent, and a zero-length entry would tell a debugger a variable was in a
-                        // register for no time at all.
-                        // **The range opens at the operation *after* the one that writes the value.** A location
-                        // is true once the defining operation has run, and a breakpoint on the declaration's own
-                        // line stops *at* that operation, before it has run - so opening there made a debugger
-                        // print the register's previous content as if it were the variable (`M240`):
-                        // `int x = n * 2;` read as 21, which is `n`.
-                        // **No sentinel numbers**: "in this register over these addresses" is one value or it is
-                        // absent, so a caller cannot read an address that was never computed.
-                        let location = match (register, range) {
-                            (Some(register), Some(range)) => dwarf::location_range(range, address)
-                                .map(|(start, end)| dwarf::VariableLocation {
-                                    register,
-                                    start,
-                                    end,
-                                }),
-                            _ => None,
-                        };
-                        dwarf::PromotedVariable {
-                            name: local.name.clone(),
-                            type_label: local.type_label.clone(),
-                            size: local.size,
-                            encoding: local.encoding,
-                            location,
-                        }
-                    })
-                    .collect(),
+                // **One description for both lists**: a parameter and a promoted local are the same three
+                // facts - a name, a type, and the value `cir` gave them - so where the value lives is one
+                // computation, and the debug information cannot describe one kind and mislabel the other.
+                promoted: function.promoted.iter().map(&describe).collect(),
+                parameters: function.parameters.iter().map(describe).collect(),
                 locals: function
                     .locals
                     .iter()

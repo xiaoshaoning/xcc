@@ -137,6 +137,27 @@ fn lower_function(
                 }
             })
             .collect(),
+        // **A parameter is a promoted local that arrived in a register.** Its value is the entry block's
+        // parameter, which the allocator gave a home like any other; only a scalar has an encoding, so a record or
+        // an array passed by reference is left out rather than described as the pointer that carries it (`M241`).
+        parameters: func
+            .parameters
+            .iter()
+            .filter_map(|parameter| {
+                let (encoding, width) = dwarf::encoding_of(types, parameter.ty)?;
+                Some(super::PromotedLocal {
+                    name: names.resolve(parameter.name).to_owned(),
+                    type_label: types.describe_with(parameter.ty, names),
+                    size: width,
+                    encoding,
+                    value: lowerer
+                        .regs
+                        .get(parameter.value.0 as usize)
+                        .copied()
+                        .flatten(),
+                })
+            })
+            .collect(),
         blocks: lowerer.blocks,
         dynamic_stack: lowerer.dynamic_stack,
         locals: lowerer.locals,

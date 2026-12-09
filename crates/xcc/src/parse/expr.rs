@@ -2905,6 +2905,16 @@ impl Parser<'_> {
                 continue;
             }
             let incoming = param_values.get(position).copied();
+            // **Recorded where both halves are in hand**: the name the source used, the type it declared, and the
+            // value the ABI delivered - which is the entry block's parameter for this position, past any hidden
+            // return-buffer pointer. A parameter has no slot, so no later pass can reconstruct this (`M241`).
+            if let (Some(name), Some(value)) = (name, incoming) {
+                if let Some(body) = &mut self.body {
+                    body.func
+                        .parameters
+                        .push(cir::ParameterDebug { name, ty, value });
+                }
+            }
             // A record passed by reference *is* the parameter: the caller made the copy, and
             // the callee may keep it, so the incoming pointer is the variable's storage.
             if self.types.record_of(ty).is_some() && !self.record_in_register(ty) {

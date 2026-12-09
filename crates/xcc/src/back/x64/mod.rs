@@ -713,6 +713,10 @@ pub(crate) struct MachineFunction {
     /// register and the range are the allocator's answer, so they are added when the function is encoded - this
     /// is the C-level fact and the value, nothing more (`11.4c`).
     pub promoted: Vec<PromotedLocal>,
+    /// **The parameters the source named.** Same shape as `promoted`, and for the same reason: a parameter is a
+    /// value with a register and a range, not a slot - it only needs a different tag in the debug information
+    /// (`M241`).
+    pub parameters: Vec<PromotedLocal>,
     /// The blocks, in layout order.
     pub blocks: Vec<MachineBlock>,
 }
@@ -1020,6 +1024,7 @@ mod tests {
             dynamic_stack: false,
             locals: Vec::new(),
             promoted: Vec::new(),
+            parameters: Vec::new(),
             blocks: vec![block],
         };
         let allocation = regalloc::allocate(&func);
@@ -1071,6 +1076,7 @@ mod tests {
             dynamic_stack: false,
             locals: Vec::new(),
             promoted: Vec::new(),
+            parameters: Vec::new(),
             blocks: vec![block],
         }
     }
@@ -1158,6 +1164,7 @@ mod tests {
                 dynamic_stack: false,
                 locals: Vec::new(),
                 promoted: Vec::new(),
+                parameters: Vec::new(),
                 blocks: vec![block],
             };
             let encoded = encode::function(&func, &regalloc::allocate(&func));
@@ -1214,6 +1221,7 @@ mod tests {
             dynamic_stack: false,
             locals: Vec::new(),
             promoted: Vec::new(),
+            parameters: Vec::new(),
             blocks: vec![block],
         };
         let encoded = encode::function(&func, &regalloc::allocate(&func));

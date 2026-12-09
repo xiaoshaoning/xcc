@@ -44,6 +44,8 @@ pub(super) struct Sections {
 const DW_TAG_COMPILE_UNIT: u64 = 0x11;
 const DW_TAG_BASE_TYPE: u64 = 0x24;
 const DW_TAG_SUBPROGRAM: u64 = 0x2e;
+/// A parameter of a subprogram, listed before the locals a debugger shows beside it (`M241`).
+const DW_TAG_FORMAL_PARAMETER: u64 = 0x05;
 const DW_TAG_VARIABLE: u64 = 0x34;
 /// `DW_AT_name`, `DW_AT_stmt_list`, `DW_AT_low_pc`, `DW_AT_high_pc`, `DW_AT_location`, `DW_AT_type`,
 /// `DW_AT_encoding`, `DW_AT_byte_size`, `DW_AT_external`.
@@ -158,6 +160,9 @@ pub(crate) struct FunctionDebug {
     /// range spans. Empty where a value has no range or no home, because a location list must not describe
     /// nothing (`M231` found that the allocator hands out homes for empty ranges too).
     pub promoted: Vec<PromotedVariable>,
+    /// The named parameters, described the same way and for the same reason: each arrived in one value, so each
+    /// has an ordinary location list rather than a slot (`M241`).
+    pub parameters: Vec<PromotedVariable>,
 }
 
 /// **Where a promoted value's location list is true**: from the operation *after* the one that writes it, because a
@@ -410,6 +415,27 @@ fn abbrev() -> Vec<u8> {
         false,
         &[(AT_NAME, FORM_STRING), (AT_TYPE, FORM_REF4)],
     );
+    // 7 and 8: a **parameter**, which is the same pair of shapes under `DW_TAG_formal_parameter` - a debugger
+    // lists them separately from the locals, and a source-level name that arrived in a register is not a variable
+    // that was assigned (`M241`).
+    declaration(
+        &mut bytes,
+        7,
+        DW_TAG_FORMAL_PARAMETER,
+        false,
+        &[
+            (AT_NAME, FORM_STRING),
+            (AT_TYPE, FORM_REF4),
+            (AT_LOCATION, FORM_SEC_OFFSET),
+        ],
+    );
+    declaration(
+        &mut bytes,
+        8,
+        DW_TAG_FORMAL_PARAMETER,
+        false,
+        &[(AT_NAME, FORM_STRING), (AT_TYPE, FORM_REF4)],
+    );
     varint(&mut bytes, 0); // no more abbreviations
                            // **Padded to four bytes inside the section, not in the file.** An abbreviation table ends at its zero
                            // code, so trailing zeros are another empty table - legal, and ignored. `llvm-dwarfdump` treated a
@@ -479,7 +505,14 @@ fn info(
         }
     }
     for function in functions {
-        for local in &function.promoted {
+        // **Every described value needs a type entry, parameters included**: a DIE refers to the type table, and a
+        // parameter whose type is missing would point past it (`M241`).
+        let described = function
+            .promoted
+            .iter()
+            .map(|local| (local, false))
+            .chain(function.parameters.iter().map(|local| (local, true)));
+        for (local, _) in described {
             if !types.iter().any(|(label, _, _)| *label == local.type_label) {
                 types.push((&local.type_label, local.encoding, local.size));
             }
@@ -546,7 +579,14 @@ fn info(
         // with `DW_FORM_sec_offset` names an offset into `.debug_loclists`, where one entry says "from this address
         // to that one, in this register" and a zero kind ends the list. A value with neither is the same DIE
         // without `DW_AT_location` at all, which is how another compiler spells the same thing (`M11.4c`).
-        for local in &function.promoted {
+        // **Parameters first, then the locals** - the order a debugger's own listing uses - and one loop body, so
+        // the only difference between the two kinds is which abbreviation code names their tag (`M241`).
+        let described = function
+            .parameters
+            .iter()
+            .map(|local| (local, true))
+            .chain(function.promoted.iter().map(|local| (local, false)));
+        for (local, parameter) in described {
             // **The register is resolved before anything is written.** The first version wrote the list's two
             // addresses and *then* discovered the register had no DWARF number, and the `continue` left an
             // unterminated list in the section - which is one reader error per such variable, 57 of them on a
@@ -558,7 +598,15 @@ fn info(
                 dwarf_register(location.register)
                     .map(|register| (register, location.start, location.end))
             });
-            varint(&mut body, if location.is_some() { 5 } else { 6 });
+            varint(
+                &mut body,
+                match (parameter, location.is_some()) {
+                    (false, true) => 5,
+                    (false, false) => 6,
+                    (true, true) => 7,
+                    (true, false) => 8,
+                },
+            );
             text(&mut body, &local.name);
             let index = types
                 .iter()
@@ -848,6 +896,7 @@ mod tests {
                 frame_offset: -8,
             }],
             promoted: Vec::new(),
+            parameters: Vec::new(),
         };
         let info = sections(
             "t.c",
@@ -936,6 +985,7 @@ mod tests {
                     end: 0x100c,
                 }),
             }],
+            parameters: Vec::new(),
         };
         let sections = sections(
             "t.c",
@@ -1037,6 +1087,7 @@ mod tests {
                 encoding: DW_ATE_SIGNED,
                 location: None,
             }],
+            parameters: Vec::new(),
         };
         let sections = sections(
             "t.c",
@@ -1061,6 +1112,77 @@ mod tests {
             sections.loc.len(),
             12,
             "and nothing was added to `.debug_loclists`: the section is its own header alone"
+        );
+    }
+
+    #[test]
+    fn a_parameter_is_its_own_tag_and_comes_before_the_locals() {
+        // **A parameter is not a local.** It arrived in a register and was never assigned, so a debugger lists it
+        // apart from the variables - and `DW_TAG_formal_parameter` is how one says that. Measured in `gdb`:
+        // `ptype n` answered `type = int` for a parameter whose value has a register (`M241`).
+        let parameter = |name: &str, location| PromotedVariable {
+            name: name.to_owned(),
+            type_label: "int".to_owned(),
+            size: 4,
+            encoding: DW_ATE_SIGNED,
+            location,
+        };
+        let function = FunctionDebug {
+            name: "f".to_owned(),
+            low_pc: 0x1000,
+            high_pc: 0x1010,
+            locals: Vec::new(),
+            promoted: vec![parameter("local", None)],
+            parameters: vec![
+                parameter(
+                    "n",
+                    Some(VariableLocation {
+                        register: 0,
+                        start: 0x1000,
+                        end: 0x1008,
+                    }),
+                ),
+                parameter("m", None),
+            ],
+        };
+        let sections = sections(
+            "t.c",
+            &["t.c".to_owned()],
+            &[],
+            0x1000,
+            0x1010,
+            &[],
+            &[function],
+        );
+        let info = &sections.info;
+        let at = |name: &[u8]| {
+            info.windows(name.len())
+                .position(|window| window == name)
+                .expect("the name is in the unit")
+        };
+        let named = at(b"n\0");
+        assert_eq!(
+            info[named - 1],
+            7,
+            "a parameter with a location is abbreviation 7, not the variable's 5"
+        );
+        assert_eq!(
+            info[at(b"m\0") - 1],
+            8,
+            "and one without a location is 8, not 6"
+        );
+        assert_eq!(info[at(b"local\0") - 1], 6, "the local keeps its own codes");
+        assert!(
+            named < at(b"local\0"),
+            "the parameter's DIE comes before the local's: {named} vs {}",
+            at(b"local\0")
+        );
+        // The parameter's list is an ordinary one: a range and the register that holds it.
+        assert_eq!(sections.loc[12], DW_LLE_START_END, "the first list entry");
+        assert_eq!(
+            &sections.loc[13..21],
+            &0x1000u64.to_le_bytes(),
+            "the parameter's range starts at the function's first address"
         );
     }
 

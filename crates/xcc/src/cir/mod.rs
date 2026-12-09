@@ -674,11 +674,26 @@ pub struct Func {
     pub blocks: Vec<BlockData>,
     /// Every value, in the order the builder minted them: `v0` is the first.
     values: Vec<ValueDef>,
+    /// **The parameters the source named**, with the value each one arrived in. Kept here rather than derived
+    /// later because a parameter is not a local: it never comes from a slot, so no pass can notice it should be
+    /// described (`M241`).
+    pub parameters: Vec<ParameterDebug>,
     /// **The locals a debugger can describe, after the passes**: the ones that were promoted and were one value
     /// for one stretch. `mem2reg` fills this, because that is where the slot's name and the value that replaced
     /// it are both in hand - and a pass that exists to delete slots is the only place that can keep the map back
     /// to the names (`M11.4c`).
     pub variables: Vec<VariableDebug>,
+}
+
+/// One named parameter: what the source called it, what type it was declared with, and the value carrying it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParameterDebug {
+    pub name: crate::intern::Symbol,
+    /// The *declared* type - what the source wrote, not the ABI shape the value arrived in.
+    pub ty: TypeId,
+    /// The value the parameter arrived in: the entry block's parameter, in source order, past any hidden
+    /// return-buffer pointer.
+    pub value: Value,
 }
 
 /// One promoted local: what to call it, how to print it, and which `cir` value it became.
@@ -706,6 +721,7 @@ impl Func {
             entry: Block(0),
             blocks: Vec::new(),
             values: Vec::new(),
+            parameters: Vec::new(),
             variables: Vec::new(),
         };
         func.blocks.push(BlockData {

@@ -852,6 +852,43 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M241 - 2026-12-01 - a parameter is not a local
+
+`M240` review 2 named three reasons `ptype` failed and put the parameter second. It is the *cheap* one, because a
+parameter is not a slot at all: it arrives as a value, the allocator gives it a register, and its live range already
+exists. Nothing had to be promoted, proven single-store, or given a frame offset.
+
+```text
+int f(int n) { int b = n + 2; return b; }
+(gdb) break f ... ptype n  ->  type = int
+      the DIE: DW_TAG_formal_parameter, DW_AT_location (0x1df8: [0x14000efd6, 0x14000efe0): DW_OP_reg8 R8)
+```
+
+The name and the type were already known to the parser and thrown away by `cir`, which stored only the ABI-shaped
+values. `Func::parameters` now carries `(name, declared type, value)` - recorded where all three are in hand, in the
+parse loop that binds a name to a value, because nowhere later can reconstruct it: a parameter has no slot, so no
+pass ever sees it as something a debugger should describe.
+
+Three parts, each small: the field, `PromotedLocal`-shaped entries built in the lowering from the same `regs` and
+`ranges` table every other value uses, and a second tag in the unit. `DW_TAG_formal_parameter` is abbreviation 7
+with a location and 8 without, mirroring the variable's 5 and 6, and both lists go through **one description
+closure**, so a parameter cannot be described by a different rule than a local.
+
+**The new test caught the comment being false.** The emission loop said "parameters first, then the locals - the
+order a debugger's own listing uses" while chaining `promoted` before `parameters`, so the parameter's DIE came
+after the local's: `78 vs 67`. A claim with no enforcer, one commit after this arc recorded the previous one. The
+test asserts the order, the tag, and that the parameter's list starts at the function's first address.
+
+Also moved in the same change: `pe.rs` relocated `promoted` and would have left `parameters` at object-relative
+offsets - the `M235` defect, in a field that did not exist when it was found. Both lists now move through one
+closure, and the comment says why the closure exists rather than what it does.
+
+Gates: 243 unit, 58 parse, 65 exe, 19 real, 6 invalid, 8 x64, 41 CLI, 5 hostile; `--verify` `No errors`; fmt and
+clippy clean with and without `--features allocation-count`.
+
+**Still open**: a name assigned more than once (#2 from that review). It is a different shape - two values over two
+ranges - so it needs `Vec<VariableLocation>` and `VariableDebug.value: Option<Value>`, not a widened tag.
+
 ### M240 review 4 - 2026-12-01 - four facts left behind, and a block nobody needed
 
 Reviewing the commit that removed the empty list, four statements in that file had stopped being true, and one piece
