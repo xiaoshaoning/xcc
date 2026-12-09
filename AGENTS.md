@@ -37,6 +37,19 @@ Three counters live in the library, off in release builds, and each prints one t
 **A counter that reads zero has to be shown reading non-zero once**, or it is the instrument's silence rather
 than the compiler's answer - the same rule as a skip that cannot be told from a pass.
 
+## The Windows debug-information tools, and the trap in `which link.exe`
+
+M11.5 needs three tools that are **not on `PATH`**, and one that is on `PATH` under the same name:
+
+- `llvm-pdbutil` (21.1.8) - `/c/msys64/ucrt64/bin/llvm-pdbutil.exe`. It dumps `.debug$S`/`.debug$T` from an object,
+  dumps every stream of a PDB, and **`verify`** is the gate for anything we write.
+- MSVC `link.exe` / `cl.exe` 14.44 -
+  `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\`.
+  Call them by absolute path.
+- **`which link.exe` answers `/usr/bin/link.exe`, which is coreutils `link`.** It silently does nothing useful, so a
+  probe that uses it reports a failure that has nothing to do with the input. This cost one measurement before it
+  was noticed.
+
 ## Measured, not assumed
 
 Numbers in `docs/AUDIT.md` are measurements with a rule behind them: an instrument lives in

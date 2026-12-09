@@ -1967,6 +1967,99 @@ a compiler they did not write:
       same script answers it with one more section), or keep `.debug_loc` and record the limitation. The six
       discriminators were worth running because they converged on the answer that saves the work.
 
+## M11.5 - CodeView in the object, then a PDB writer (the expensive one)
+
+**The demand this answers**: debug an xcc-built program in WinDbg or Visual Studio **on a machine with no Visual
+Studio**. That is the same test the linker and the CRT had to pass - the toolchain stops needing Microsoft's tools -
+and it is the only thing that makes an MSF writer worth weeks. Everything short of that is served by emitting
+`.debug$S`/`.debug$T` and letting `link /DEBUG` build the PDB.
+
+**The oracles exist on this machine, and that is a precondition** (checked 2026-12-01, not assumed):
+
+| tool | path | what it answers |
+|---|---|---|
+| `llvm-pdbutil` 21.1.8 | `/c/msys64/ucrt64/bin/llvm-pdbutil.exe` | `dump --obj .debug$S` as a spec, `dump --summary/file-headers/types/modules/...` on any PDB, and **`verify`** |
+| MSVC `link.exe` 14.44 | `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\link.exe` | the reference PDB writer for the same input |
+| `cl.exe`, `clang-cl.exe` | same directory; `/c/msys64/ucrt64/bin/clang-cl.exe` | reference objects carrying `.debug$S`/`.debug$T` |
+
+**Trap, recorded because it cost a probe**: `which link.exe` answers `/usr/bin/link.exe`, which is coreutils `link`.
+The MSVC one lives only under `Program Files (x86)`, is not on `PATH`, and must be called by absolute path.
+
+### Prerequisite that is easy to miss: structured debug types
+
+The debug information carries each type as **a label** (`type_label: String`) plus an encoding and a size, because
+DWARF only ever needed a name and a `DW_ATE_*` in one table. CodeView does not: a TPI stream is a graph of
+`LF_*` records with type indices, and a `struct` with three members cannot be spelled as a label.
+
+So before any CodeView record is written, the shared table becomes structured - `DebugType::{Base, Pointer,
+Struct, Array, Enum, Function}` with children by index - and `dwarf::encoding_of` becomes one of its renderings
+rather than the only one. This is the "different layer, different abstraction" test applied in advance: the *facts*
+(name, type, location stretches) stay where they are; the *vocabulary* gains a second consumer.
+
+Gate: the DWARF sections stay byte-identical for the fixtures that already have them, so the refactor is proved
+empty before CodeView is built on it.
+
+### Phase A - `.debug$S` and `.debug$T` in the object (the cheap half)
+
+- [ ] **A1** A `codeview` module: `CV_SIGNATURE_C13`, subsections `{kind, length}`, `S_STRINGTABLE`,
+      `S_FILECHKSMS`, `S_LINES` per file (offset + line flags, checksum), `S_COMPILE3`.
+      Gate: `llvm-pdbutil dump --obj` prints our line table, and `llvm-pdbutil pretty` maps an address to the
+      source line we meant.
+- [ ] **A2** Symbols: `S_GPROC32`/`S_LPROC32` per function with code range and **parent/child/end offsets**, `S_LOCAL`
+      for each name, `S_DEFRANGE_REGISTER` / `S_DEFRANGE_FRAMEPOINTER_REL` from the `VariableLocation` list that
+      already exists, `S_BPREL32` for frame-resident locals.
+      Gate: `llvm-pdbutil dump --obj --symbols` shows the scope tree, and `link /DEBUG` accepts the object.
+- [ ] **A3** `.debug$T`: the structured types, `LF_PROCEDURE`, `LF_ARGLIST`, `LF_STRUCTURE`, `LF_POINTER`, with
+      forward references where a type refers to itself.
+      Gate: `llvm-pdbutil dump --obj --types` on our object and on `clang-cl /Z7`'s object agree on the *records we
+      claim to support*, and `link /DEBUG` builds a PDB that `llvm-pdbutil verify` passes.
+- [ ] **A4** Measure the reference before writing anything: PDB size and type/symbol counts for a real fixture
+      (sqlite) built by `clang-cl /Z7` + `link /DEBUG`, next to the DWARF size we already know (977 468 bytes,
+      23% of the object). That number is the ratchet Phase B is held to.
+
+**A is worth doing on its own**: it makes xcc output debuggable in WinDbg/VS wherever `link.exe` exists, with no
+MSF code at all, and it *creates the target* Phase B must match - a PDB whose every stream can be dumped and
+diffed, instead of a format specification read once and misremembered.
+
+### Phase B - the MSF writer, in the order that keeps every step verifiable
+
+Each step ends at a PDB that `llvm-pdbutil verify` accepts; that gate is why the phases are in this order rather
+than "write the container last".
+
+- [ ] **B1** MSF container: 4096-byte pages, superblock (magic `Microsoft C/C++ MSF 7.00`, page size, FPM map
+      address, stream count, stream directory), FPM1/FPM2 bitmaps, stream directory with sizes.
+      Gate: a PDB with one empty stream verifies; growing a stream past one page verifies too.
+- [ ] **B2** TPI stream: header (`Version 20040203`), type records with hashing, dedup, `TypeIndex` allocation,
+      forward references resolved in a second pass.
+      Gate: `llvm-pdbutil dump --types` round-trips our records; the type hash of a known record matches the one
+      LLVM computes for the same input (this is the only step where a *hash* must agree, not just a shape).
+- [ ] **B3** DBI stream: module list, section contributions, the four optional substreams, per-module symbol
+      streams holding the same records A2 emitted plus cross-scope imports.
+      Gate: `llvm-pdbutil dump --modules --symbols` shows the tree; a breakpoint set by *line* resolves.
+- [ ] **B4** GSI and publics: the name hash table so `x sqlite3_open` works by name.
+      Gate: `llvm-pdbutil dump --globals --publics` lists our symbols; WinDbg's `x` finds one.
+- [ ] **B5** `/names` stream and string table; `S_OBJNAME` for each object.
+      Gate: `llvm-pdbutil dump --string-table` prints what we put in.
+- [ ] **B6** PE wiring: `.debug` section with the `RSDS` record (signature, **GUID derived from a hash of the
+      inputs**, age 1, PDB path), the `IMAGE_DIRECTORY_ENTRY_DEBUG` entry, and `IMAGE_FILE_DEBUG_STRIPPED` only
+      when it is stripped.
+      Gate: `link.exe` is not involved and Visual Studio / WinDbg still loads the image and shows source.
+- [ ] **B7** The ratchet: rebuilding the same source twice produces **byte-identical** PDBs, and the PDB size is
+      within the multiple of A4's reference that the measurement sets.
+
+### Phase C - only if a consumer without COM is wanted
+
+- [ ] **C0** A reader for the same layout, so a shell can debug xcc output without `dbgeng.dll` or `msdia140.dll`.
+      Gate: it reads **LLVM's** PDB and **Microsoft's** PDB for the same program and prints the same variables -
+      two writers, one reader, which is the strongest available check that the format was understood rather than
+      matched.
+
+### What this is not
+
+`/Zi` (incremental PDBs), `/GL` (LTCG), `/DEBUG:FASTLINK`, `/DEBUG:GHASH`, indexed/source-server PDBs, inlinee
+line records and column info. Each needs a mechanism this compiler does not have, and none is reached by any
+measurement above.
+
 **CodeView/PDB is not a separate capability** - it is the same facts in `link.exe`'s format (`.debug$S` for
 lines and symbols, `.debug$T` for types, which `link /DEBUG` turns into a PDB). It is worth doing only after
 the DIEs above exist, because half of it is a re-encoding of the other half.
