@@ -852,6 +852,42 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M240 review 2 - 2026-12-01 - "answers for every declared local" was three overclaims in one sentence
+
+The `v0.1.27` release row said the empty location list made `ptype` answer "for every declared local". Measured on a
+four-line function:
+
+```text
+int f(int n) { int a = 1; a = n; int b = 2; return a + b; }
+
+(gdb) break f  ... next  ...        <- stopped on `return a + b;`
+(gdb) ptype a  ->  No symbol "a" in current context.
+(gdb) ptype b  ->  No symbol "b" in current context.
+(gdb) ptype n  ->  No symbol "n" in current context.
+```
+
+Three different gaps, and none of them is about the empty list:
+
+1. **A parameter has no DIE.** `mr`/`n` never enters `cir::Func::variables` - parameters are lowered to registers and
+   nothing records that the source named them.
+2. **A name assigned twice has no DIE.** `variables` holds the named slots `mem2reg` proved *single-store* (`M233`);
+   `int a = 1; a = n;` is therefore invisible even though `a` is an ordinary local with a type.
+3. **And one that does have a DIE still does not resolve.** `b` - single store, promoted - *is* in the image's
+   `.debug_info`, and `ptype b` still says `No symbol`. That is a defect with no explanation yet, and it is recorded
+   as such rather than guessed at.
+
+So the sentence was wrong in the way that matters most: it described an intention, not the behaviour. The README
+now states what `ptype` answers for - a global, an escaping local, a single-store local - and points here for the
+three exceptions. **A claim the code does not enforce is a defect, not a nicety**, and this one was written by the
+same session that had just measured the count of locals it did *not* describe.
+
+The order the three should be fixed in, smallest first: (3) is a bug with no known cause and needs a two-local probe
+and a DIE dump; (2) is `variables` widened from "single store" to "named, with a type"; (1) is the same widening for
+parameters.
+
+Gates: documentation only - 241 unit, 58 parse, 65 exe, 19 real, 6 invalid, 8 x64, 41 CLI, 5 hostile, 2 differential
+unchanged, and no source file touched.
+
 ### M240 review - 2026-12-01 - the fix was right and its test recorded the bug
 
 Two findings, one in the product and one in the gate that was supposed to protect it.
