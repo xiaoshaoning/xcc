@@ -2034,9 +2034,12 @@ empty before CodeView is built on it.
       **Attempted and reverted** (`M246`): `llvm-pdbutil` reads our records exactly as it reads `cl.exe`'s, and
       `link.exe` answers `LNK4209: debug information corrupt` and drops the module's symbols. Ruled out by bisect:
       **the function records** (removing them still warns) and **the subsection's position** (moving `0xF1` first
-      changes nothing). Not yet tried: substituting `clang-cl`'s exact `S_COMPILE3` payload, and swapping our records
-      one at a time into `cl.exe`'s own object - the second of those names the cause rather than narrowing it.
-      The measured layouts and the full state of the search are in `AUDIT` `M246`.
+      changes nothing). **Also rejected** (`M247`): a four-byte `.debug$T` beside the `.debug$S` (every reference
+      object has one) and a non-zero `S_COMPILE3` version word. With symbols present the module is rejected whatever
+      else is emitted; without them it is accepted - so the fault is inside the `0xF1` subsection alone.
+      **The next step is a tool, not a hypothesis**: `crates/xcc/tools/codeview_splice.py` rebuilds our object with a
+      chosen `.debug$S`, drops in `cl.exe`'s measured symbol bytes, then replaces one record at a time and links after
+      each; `--self-test` proves a no-op rebuild is byte-identical. The search so far is in `AUDIT` `M246`/`M247`.
       Gate as before, and it is not met yet.
 - [ ] **A3** `.debug$T`: the structured types, `LF_PROCEDURE`, `LF_ARGLIST`, `LF_STRUCTURE`, `LF_POINTER`, with
       forward references where a type refers to itself.

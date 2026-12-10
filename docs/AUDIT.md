@@ -852,6 +852,31 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M247 - 2026-12-01 - A2's second hypothesis, rejected, and the tool the next one needs
+
+The two experiments `M246` named were run. Neither answered, and the useful result is knowing that guessing by
+rebuilding the compiler is the wrong instrument.
+
+**Hypothesis: the object needs a `.debug$T`.** Every reference object has one, and both start with the same four
+bytes - `CV_SIGNATURE_C13` and no records. Emitted a four-byte `.debug$T` beside our `.debug$S`: **`LNK4209` still**,
+and the PDB's module stream still held only `S_OBJNAME`.
+
+**Hypothesis: `S_COMPILE3`'s shape.** Zeros replaced with a version-word pattern and a compiler name: the warning did
+not move. The exact substitution `clang-cl`'s bytes is still untried, and nothing in the format suggests it now.
+
+**What the two failures establish**: with symbols present, `link.exe` rejects the module whatever else we emit; without
+them it accepts it. The difference is entirely inside the `0xF1` subsection, and it is not the missing type section,
+not the ordering, and not the function records - which may be removed entirely and the warning stays.
+
+**So the next step is a tool, not another hypothesis**: `crates/xcc/tools/codeview_splice.py` - rebuild our object with
+a chosen `.debug$S`, drop in `cl.exe`'s measured symbol bytes, then replace one record at a time and link after each.
+Editing the compiler and rebuilding is what has cost this milestone two reverts. `--self-test` must prove a no-op
+rebuild is byte-identical, or the tool measures itself: **a measurement that lives in three scripts is three
+measurements.**
+
+Reverted again, and re-proved: `.debug$S` with string table, checksums and lines; `link.exe` exits 0 with no warning;
+`llvm-pdbutil dump -l` on the resulting PDB prints our four entries. 246 unit tests, fmt and clippy clean.
+
 ### M246 - 2026-12-01 - A2 attempted and **not** shipped: `link.exe` calls our symbol stream corrupt
 
 Phase A2 is the symbols: `S_GPROC32` per function with the scope tree as byte offsets, `S_REGREL32` for the locals
