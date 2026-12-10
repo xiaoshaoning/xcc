@@ -854,19 +854,25 @@ before it.
 
 ### M247 - 2026-12-01 - A2's second hypothesis, rejected, and the tool the next one needs
 
-The two experiments `M246` named were run. Neither answered, and the useful result is knowing that guessing by
-rebuilding the compiler is the wrong instrument.
+**Neither of the two experiments `M246` named was run.** `M246` asked for clang's exact `S_COMPILE3` payload and for
+splicing our records into `cl.exe`'s object; what happened instead was two *different* hypotheses, because each was
+cheaper to try by rebuilding the compiler. That is the same defect `M246`'s own review had just corrected, one commit
+earlier: **a record that says the planned experiment ran.** The tool exists precisely so this stops recurring.
 
-**Hypothesis: the object needs a `.debug$T`.** Every reference object has one, and both start with the same four
-bytes - `CV_SIGNATURE_C13` and no records. Emitted a four-byte `.debug$T` beside our `.debug$S`: **`LNK4209` still**,
-and the PDB's module stream still held only `S_OBJNAME`.
+**Hypothesis: the object needs a `.debug$T`.** Every reference object has one. Both start with the same four bytes -
+`CV_SIGNATURE_C13` - and then carry type records (`cl.exe`'s is 764 bytes, opening `04 00 00 00 | 0a 00 01 12 ...`,
+an `LF_ARGLIST`); four bytes is what *this* compiler emitted, not what they emit. Emitted a four-byte `.debug$T`
+beside our `.debug$S`: **`LNK4209` still**, and the PDB's module stream still held only `S_OBJNAME`. So an empty type
+section is not the missing piece - a type stream with records in it remains untested, and is what `A3` will supply.
 
 **Hypothesis: `S_COMPILE3`'s shape.** Zeros replaced with a version-word pattern and a compiler name: the warning did
 not move. The exact substitution `clang-cl`'s bytes is still untried, and nothing in the format suggests it now.
 
-**What the two failures establish**: with symbols present, `link.exe` rejects the module whatever else we emit; without
-them it accepts it. The difference is entirely inside the `0xF1` subsection, and it is not the missing type section,
-not the ordering, and not the function records - which may be removed entirely and the warning stays.
+**What the two failures establish**: with a symbols subsection present, `link.exe` rejects the module whatever else is
+emitted; without one it accepts it. So the warning is reached **only when `0xF1` is there** - which is not the same as
+saying the fault is inside it, since its presence may simply switch on a stricter parse of the whole section. What *is*
+excluded: the missing type section (empty one made no difference), the ordering, and the function records themselves,
+which may be removed entirely while the warning stays.
 
 **So the next step is a tool, not another hypothesis**: `crates/xcc/tools/codeview_splice.py` - rebuild our object with
 a chosen `.debug$S`, drop in `cl.exe`'s measured symbol bytes, then replace one record at a time and link after each.
