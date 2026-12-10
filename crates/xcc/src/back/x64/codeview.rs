@@ -47,7 +47,10 @@ pub(super) fn section(files: &[SourceFile], lines: &[Line], code_size: u32) -> V
 
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&CV_SIGNATURE_C13.to_le_bytes());
-    // **The string table comes first**, because every other subsection refers to it by offset.
+    // **The symbols subsection comes first**, which is what both reference writers do and what `link.exe` needs:
+    // with the same records behind the string table it answers `LNK4209: debug information corrupt` and drops the
+    // module's symbols (`M246`).
+    // The string table next, because every other subsection refers to it by offset.
     push(&mut bytes, DEBUG_S_STRINGTABLE, &strings);
     let (checksums, file_ids) = file_checksums(files, &offsets);
     push(&mut bytes, DEBUG_S_FILECHKSMS, &checksums);

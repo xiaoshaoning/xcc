@@ -2031,7 +2031,12 @@ empty before CodeView is built on it.
 - [ ] **A2** Symbols: `S_GPROC32`/`S_LPROC32` per function with code range and **parent/child/end offsets**, `S_LOCAL`
       for each name, `S_DEFRANGE_REGISTER` / `S_DEFRANGE_FRAMEPOINTER_REL` from the `VariableLocation` list that
       already exists, `S_BPREL32` for frame-resident locals.
-      Gate: `llvm-pdbutil dump --obj --symbols` shows the scope tree, and `link /DEBUG` accepts the object.
+      **Attempted and reverted** (`M246`): `llvm-pdbutil` reads our records exactly as it reads `cl.exe`'s, and
+      `link.exe` answers `LNK4209: debug information corrupt` and drops the module's symbols. Ruled out by bisect:
+      the function records themselves, the subsection's position, and our `S_COMPILE3` bytes. The module stream stops
+      immediately after `S_OBJNAME`, which is where the next experiment starts: swap one record at a time into
+      `cl.exe`'s object and link after each. The measured layouts are in `AUDIT` `M246`.
+      Gate as before, and it is not met yet.
 - [ ] **A3** `.debug$T`: the structured types, `LF_PROCEDURE`, `LF_ARGLIST`, `LF_STRUCTURE`, `LF_POINTER`, with
       forward references where a type refers to itself.
       Gate: `llvm-pdbutil dump --obj --types` on our object and on `clang-cl /Z7`'s object agree on the *records we

@@ -852,6 +852,57 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M246 - 2026-12-01 - A2 attempted and **not** shipped: `link.exe` calls our symbol stream corrupt
+
+Phase A2 is the symbols: `S_GPROC32` per function with the scope tree as byte offsets, `S_REGREL32` for the locals
+that stayed in the frame, `S_PROC_ID_END` to close each function. It was written, and it was reverted, because
+**Microsoft's linker refuses it** and shipping it would undo what `A1` achieved.
+
+The record layouts were measured first, from `cl.exe -Z7`, `clang-cl -Z7` and `clang-cl -O2 -Z7`:
+
+```text
+S_GPROC32 : parent u32, end u32, next u32, code size u32, debug start u32, debug end u32,
+            type index u32, offset u32, segment u16, flags u8, name (NUL), pad to 4
+S_REGREL32: offset u32, type index u32, register u16, name (NUL)
+S_PROC_ID_END: no payload
+S_LOCAL   : type index u32, flags u16, name (NUL)        and S_DEFRANGE_REGISTER binds by POSITION:
+DEFRANGE  : register u16, may-have-no-name u16, { start u32, section u16, length u16 } - twelve bytes, no
+            trailing local-variable offset, which is what a first reading of the format assumes
+```
+
+Two defects were found and fixed while writing it, and both are worth keeping because they are the shape of this
+format: **`End` was patched four bytes early** (a record's payload starts after its two-byte length and two-byte
+kind, so the second field is at +8), and **the record's length counted its own padding** - which shifted every field
+after it and produced a function that parsed as having no name. A third: `high_pc - low_pc` is a `u64` and wrote
+**eight** bytes where the record has four, which is the same class of bug as `M224`'s address width.
+
+With those fixed, `llvm-pdbutil dump --symbols` read our records exactly as it reads `cl.exe`'s - same record sizes,
+same parent/end. And then:
+
+```text
+link.exe -DEBUG -DLL -NOENTRY our-object.obj -PDB:out.pdb
+  warning LNK4209: debug information corrupt; rebuilding module
+  (the PDB's module stream then holds no functions at all)
+```
+
+**The bisect, and what it ruled out**: removing the function records entirely still produced `LNK4209`, so the
+production is not the cause; putting the symbols subsection first, as both reference writers do, did not help;
+replacing our `S_COMPILE3` payload with `clang-cl`'s exact bytes did not help. The PDB's module stream stops right
+after `S_OBJNAME`, which makes that record or what follows it the remaining suspect - and the honest state is that
+**the cause is not yet identified**.
+
+Reverted: `.debug$S` now carries the string table, the checksums and the lines, `link.exe` accepts the object with
+no warning, and its PDB carries our line table - the `A1` gate, re-run after the revert to prove the tree is where it
+was. The layouts above and the three fixes are recorded here rather than thrown away, so the next attempt starts
+from measurements instead of from a specification.
+
+**The next experiment, named**: take `cl.exe`'s object and replace *its* `S_OBJNAME`/`S_COMPILE3` bytes with ours one
+record at a time, linking after each - the corruption names its own cause when a single record swap changes the
+answer, and no amount of reading the format further will.
+
+Gates: 246 unit, 41 CLI, fmt and clippy clean with and without `--features allocation-count`; `link.exe` exit 0 with
+no debug warnings; `llvm-pdbutil dump -l` on the resulting PDB shows our four line entries.
+
 ### M245 review - 2026-12-01 - a hash whose constants came from the maths library
 
 Three defects in the commit that made CodeView lines work, all of them invisible to its gate.
