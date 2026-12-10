@@ -885,11 +885,20 @@ link.exe -DEBUG -DLL -NOENTRY our-object.obj -PDB:out.pdb
   (the PDB's module stream then holds no functions at all)
 ```
 
-**The bisect, and what it ruled out**: removing the function records entirely still produced `LNK4209`, so the
-production is not the cause; putting the symbols subsection first, as both reference writers do, did not help;
-replacing our `S_COMPILE3` payload with `clang-cl`'s exact bytes did not help. The PDB's module stream stops right
-after `S_OBJNAME`, which makes that record or what follows it the remaining suspect - and the honest state is that
-**the cause is not yet identified**.
+**The bisect, and exactly what it ruled out** - the difference between the two matters more than the result:
+
+- **The function records are not required to trigger it.** With `symbol_records` returning after `S_OBJNAME` and
+  `S_COMPILE3` - no `S_GPROC32` at all - `LNK4209` still appeared. Measured by an environment-variable bypass that
+  was removed before this commit, because an instrument that has found its answer goes with the answer.
+- **The subsection's position is not the cause.** Moving `0xF1` to the front, where both reference writers put it,
+  changed nothing.
+- **Our `S_COMPILE3` was not replaced by clang's.** What was tried is a *version-word pattern and a compiler-name
+  string* in place of the zeros, which is not the same experiment, and saying it was would be the defect this
+  project keeps finding. It was not run, and it is the first thing the next attempt should run.
+
+What the PDB retained moved between runs - `S_OBJNAME` and `S_COMPILE3` when the symbols came last, `S_OBJNAME`
+alone when they came first - so the truncation point is an observation about one configuration, not a diagnosis.
+**The cause is not identified**, and this paragraph is the state of the search rather than a story about it.
 
 Reverted: `.debug$S` now carries the string table, the checksums and the lines, `link.exe` accepts the object with
 no warning, and its PDB carries our line table - the `A1` gate, re-run after the revert to prove the tree is where it

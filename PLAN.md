@@ -2033,9 +2033,10 @@ empty before CodeView is built on it.
       already exists, `S_BPREL32` for frame-resident locals.
       **Attempted and reverted** (`M246`): `llvm-pdbutil` reads our records exactly as it reads `cl.exe`'s, and
       `link.exe` answers `LNK4209: debug information corrupt` and drops the module's symbols. Ruled out by bisect:
-      the function records themselves, the subsection's position, and our `S_COMPILE3` bytes. The module stream stops
-      immediately after `S_OBJNAME`, which is where the next experiment starts: swap one record at a time into
-      `cl.exe`'s object and link after each. The measured layouts are in `AUDIT` `M246`.
+      **the function records** (removing them still warns) and **the subsection's position** (moving `0xF1` first
+      changes nothing). Not yet tried: substituting `clang-cl`'s exact `S_COMPILE3` payload, and swapping our records
+      one at a time into `cl.exe`'s own object - the second of those names the cause rather than narrowing it.
+      The measured layouts and the full state of the search are in `AUDIT` `M246`.
       Gate as before, and it is not met yet.
 - [ ] **A3** `.debug$T`: the structured types, `LF_PROCEDURE`, `LF_ARGLIST`, `LF_STRUCTURE`, `LF_POINTER`, with
       forward references where a type refers to itself.
