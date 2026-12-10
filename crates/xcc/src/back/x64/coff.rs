@@ -668,7 +668,16 @@ fn write_object(image: &Image, files: &[crate::source::SourceFile], debug_info: 
             (".debug_info", sections_out.info),
             (".debug_line", sections_out.line),
             (".debug_loclists", sections_out.loc),
-            (".debug$S", codeview::section(files, &codeview_lines)),
+            // **The text's own length, not one past the last row**: an epilogue carries no line, and a
+            // location list that stops early says the tail belongs to no source at all (`M245` review).
+            (
+                ".debug$S",
+                codeview::section(
+                    files,
+                    &codeview_lines,
+                    u32::try_from(length).unwrap_or(u32::MAX),
+                ),
+            ),
         ] {
             sections.push(SectionOut {
                 name,

@@ -852,6 +852,35 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M245 review - 2026-12-01 - a hash whose constants came from the maths library
+
+Three defects in the commit that made CodeView lines work, all of them invisible to its gate.
+
+**MD5's constants were computed, not written.** `floor(|sin(i+1)| * 2^32)` is how every description of MD5 explains
+where the table comes from, so the code computed it - and the last bit of a `sin` is not fixed by any standard. A
+digest that depends on which libm compiled the compiler is not a checksum: the same source compiled by two builds
+of xcc could disagree about the file's own hash, and the two known-answer tests would still pass on the machine they
+were written on. Sixty-four literal constants now, and the comment says why.
+
+**The line table's code size was a guess**: `max(offset) + 1`, one past the last row, where the header wants the
+length of the code the lines describe. For `cv1.c` that is 0x31 and the guess said 0x1B - the epilogue, which
+carries no line, was outside the section's range, so a debugger would have reported that tail as belonging to no
+source at all. It is the caller's `length` now, and the unit test asserts the field matches what the caller passed
+rather than what the rows imply.
+
+**And a claim in a comment was false.** The writer emitted an empty `DEBUG_S_SYMBOLS` subsection, justified by
+"`link.exe` treats a `.debug$S` without `0xF1` as an object that has no debug information at all". Removing it and
+running the gate answers that: `link.exe` accepts the object, and the PDB still carries our four line entries.
+Deleted - the subsection, the constant, and the sentence that defended it.
+
+**One thing the review checked and found clean**: a new `.debug$S` section could have travelled into the linked
+image through this compiler's own linker and paid 1.4 MB per object for debug information no reader uses. It does
+not - the image's sections are `.text`, `.data`, `.rdata`, `.pdata`, `.xdata` and the four DWARF ones, with no
+`.debug$S` among them.
+
+Gates: 246 unit, 65 exe, 19 real, 8 x64, 41 CLI; fmt and clippy clean with and without `--features allocation-count`;
+`llvm-pdbutil dump -l` and `link.exe -DEBUG` re-run after the edits and unchanged in what they print.
+
 ### M245 - 2026-12-01 - the line table, in the other compiler's format
 
 `11.5` phase A1: `.debug$S` in the object, with the string table, a checksum per file, and the line subsection. The
