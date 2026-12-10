@@ -2033,9 +2033,22 @@ empty before CodeView is built on it.
       forward references where a type refers to itself.
       Gate: `llvm-pdbutil dump --obj --types` on our object and on `clang-cl /Z7`'s object agree on the *records we
       claim to support*, and `link /DEBUG` builds a PDB that `llvm-pdbutil pdb2yaml` reads end to end.
-- [ ] **A4** Measure the reference before writing anything: PDB size and type/symbol counts for a real fixture
-      (sqlite) built by `clang-cl /Z7` + `link /DEBUG`, next to the DWARF size we already know (977 468 bytes,
-      23% of the object). That number is the ratchet Phase B is held to.
+- [x] **A4** **Measured 2026-12-01**, sqlite3.c, `cl -Z7 -c` against `xcc -g -c`:
+
+      | | `cl /Z7` | `xcc -g` |
+      |---|---|---|
+      | object | 3 482 027 | 4 589 182 |
+      | line information | `.debug$S` 1 178 808 (lines **and** symbols) | `.debug_line` 796 521 |
+      | type information | `.debug$T` 251 264 | `.debug_info` 323 535 + `.debug_abbrev` 92 |
+      | location lists | inside `.debug$S` | `.debug_loclists` 213 485 |
+      | debug total | 1 430 072 = **41.1%** of the object | 1 333 633 = **29.1%** |
+
+      Three facts worth keeping: **CodeView in the object is no smaller than DWARF** (1.43 MB against 1.33 MB), so the
+      PDB's advantage is that it is written once for a whole link rather than once per object. **`/Zi` and `/Z7`
+      differ in where the types live** - `/Zi` put `.debug$T` at 72 bytes and the types in `vc140.pdb`, `/Z7` put
+      251 264 bytes in the object - so an object-level comparison of type information is only meaningful with
+      `/Z7`. And **the DWARF side has grown**: this measurement is 1 333 633 bytes where `M228` recorded 977 468,
+      because `.debug_loclists` (213 485) and parameter DIEs arrived since. The README said 23%; it is 29%.
 
 **A is worth doing on its own**: it makes xcc output debuggable in WinDbg/VS wherever `link.exe` exists, with no
 MSF code at all, and it *creates the target* Phase B must match - a PDB whose every stream can be dumped and

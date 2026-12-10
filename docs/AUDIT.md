@@ -852,6 +852,37 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M244 - 2026-12-01 - the reference measured, and the number we were quoting had drifted
+
+Phase `A4` of `M11.5` says: measure the target before writing any of it. Done, on `sqlite3.c`, with the MSVC
+toolchain driven directly (`cl.exe` with `INCLUDE`/`LIB` set, because `vcvars64.bat` does not run from `cmd /c` in
+this shell):
+
+| | `cl /Z7` | `xcc -g` |
+|---|---|---|
+| object | 3 482 027 | 4 589 182 |
+| line information | `.debug$S` 1 178 808 (lines **and** symbols) | `.debug_line` 796 521 |
+| type information | `.debug$T` 251 264 | `.debug_info` 323 535 + `.debug_abbrev` 92 |
+| location lists | inside `.debug$S` | `.debug_loclists` 213 485 |
+| debug total | 1 430 072 = **41.1%** | 1 333 633 = **29.1%** |
+
+**The assumption that CodeView is the smaller encoding is false**: 1.43 MB against 1.33 MB for the same source. The
+PDB's advantage is not density but that it is written **once per link** instead of once per object - which is a
+different claim, and the one Phase B should be justified by.
+
+**`/Zi` and `/Z7` are not interchangeable for this measurement**: `/Zi` left `.debug$T` at **72 bytes** and put the
+types in `vc140.pdb`, while `/Z7` wrote 251 264 bytes into the object. A first attempt at this table used `/Zi` and
+would have reported CodeView's type information as sixty-eight times smaller than it is.
+
+**And the number the README quoted had drifted by 36%.** `M228` measured the debug sections at 977 468 bytes - 23%
+of the object - and that was right then. `.debug_loclists` (213 485) and the parameter DIEs have been added since,
+so the same measurement is now **1 333 633 bytes, 29% of the object and 66% of `.text`**. The row is corrected, with
+the old figure and the reason it moved left in place rather than silently replaced: a reader who remembers 23%
+should be able to see why it is not 23% any more.
+
+This is the second time in this milestone that a document carried a measurement that had expired, and the fix both
+times is the same: **re-run it, and say when it was run**.
+
 ### M243 - 2026-12-01 - the plan named a validator that does not exist
 
 The `M11.5` plan was written, then reviewed by running its own tools instead of citing them. Three of its facts were
