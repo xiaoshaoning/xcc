@@ -7,6 +7,7 @@
 //! string table for names longer than eight bytes. What is written here is the subset `lld-link`
 //! needs to link `main` and nothing else - which is the whole of this slice's claim.
 
+use super::codeview;
 use super::dwarf;
 use super::encode::{self, Relocation};
 use super::regalloc::{self, Allocation};
@@ -648,13 +649,26 @@ fn write_object(image: &Image, files: &[crate::source::SourceFile], debug_info: 
             .iter()
             .map(|(offset, span)| (u64::from(*offset), *span))
             .collect();
+        // **The rows are built once** and handed to both formats: DWARF's line program and CodeView's line
+        // subsection describe the same addresses, so a disagreement between them would be a defect with two
+        // authors (`M245`).
+        let (names, rows) = dwarf::line_rows(files, &lines);
         let sections_out =
-            dwarf::sections_for(files, &lines, 0, length, &globals, &image.functions_debug);
+            dwarf::sections_for(&names, &rows, 0, length, &globals, &image.functions_debug);
+        let codeview_lines: Vec<codeview::Line> = rows
+            .iter()
+            .map(|row| codeview::Line {
+                offset: u32::try_from(row.address).unwrap_or(u32::MAX),
+                line: row.line,
+                file: usize::from(row.file),
+            })
+            .collect();
         for (name, bytes) in [
             (".debug_abbrev", sections_out.abbrev),
             (".debug_info", sections_out.info),
             (".debug_line", sections_out.line),
             (".debug_loclists", sections_out.loc),
+            (".debug$S", codeview::section(files, &codeview_lines)),
         ] {
             sections.push(SectionOut {
                 name,

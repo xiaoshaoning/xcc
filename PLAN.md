@@ -2020,11 +2020,14 @@ empty before CodeView is built on it.
 
 ### Phase A - `.debug$S` and `.debug$T` in the object (the cheap half)
 
-- [ ] **A1** A `codeview` module: `CV_SIGNATURE_C13`, subsections `{kind, length}`, `DEBUG_S_STRINGTABLE`,
-      `DEBUG_S_FILECHKSMS`, `DEBUG_S_LINES` per file (offset + line flags, checksum), `DEBUG_S_SYMBOLS` with
-      `S_COMPILE3`.
-      Gate: `llvm-pdbutil dump --obj` prints our line table, and `llvm-pdbutil pretty` maps an address to the
-      source line we meant.
+- [x] **A1** **Done** (`M245`): `crates/xcc/src/back/x64/codeview.rs` writes `.debug$S` with the string table, a
+      checksum per file and the line subsection, from the **same rows DWARF uses** (`dwarf::line_rows`), so the two
+      formats cannot disagree about which file an address belongs to.
+      Gate passed: `llvm-pdbutil dump -l` on our object prints the file, the MD5 and the four entries; `link.exe
+      -DEBUG` accepts the object and the PDB it builds carries our line table back out.
+      **Two facts measured, not recalled**: a file block's size counts its own 12-byte header (`12 + 8n`), and the
+      line block's `NameIndex` addresses the **checksum table**, not the string table - both reference writers put
+      0 where the name's string offset is 1.
 - [ ] **A2** Symbols: `S_GPROC32`/`S_LPROC32` per function with code range and **parent/child/end offsets**, `S_LOCAL`
       for each name, `S_DEFRANGE_REGISTER` / `S_DEFRANGE_FRAMEPOINTER_REL` from the `VariableLocation` list that
       already exists, `S_BPREL32` for frame-resident locals.

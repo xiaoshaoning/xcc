@@ -268,16 +268,20 @@ const DW_LNE_END_SEQUENCE: u8 = 1;
 /// both (`(offset in .text, span)`), the file table is the same `SourceFile`s, and this is the one place that
 /// turns a byte offset into a line number - which is a fact only the file knows (`M221`).
 pub(super) fn sections_for(
-    files: &[crate::source::SourceFile],
-    lines: &[(u64, crate::diag::Span)],
+    names: &[String],
+    rows: &[LineRow],
     low_pc: u64,
     high_pc: u64,
     globals: &[(&GlobalVariable, u64)],
     functions: &[FunctionDebug],
 ) -> Sections {
-    // **A file appears once in the table**, however many includes reach it: the same header is read by
-    // every unit, and `llvm-dwarfdump` warns about a duplicate name in a table that is indexed by number
-    // anyway. So the names are deduplicated and the spans are remapped onto the new numbering.
+    let unit = names.first().map_or("", String::as_str);
+    sections(unit, names, rows, low_pc, high_pc, globals, functions)
+}
+
+/// **The file table, deduplicated, and each file's index in it** - one answer shared by DWARF and CodeView, so a
+/// file that appears once in the line table appears once in `.debug$S` as well.
+pub(super) fn line_files(files: &[crate::source::SourceFile]) -> (Vec<String>, Vec<u16>) {
     let mut names: Vec<String> = Vec::new();
     let mut remap: Vec<u16> = Vec::with_capacity(files.len());
     for file in files {
@@ -291,6 +295,17 @@ pub(super) fn sections_for(
         };
         remap.push(at as u16);
     }
+    (names, remap)
+}
+
+/// **One set of rows for both formats.** DWARF writes a line program and CodeView writes a line subsection, and
+/// they must agree about which file each address belongs to - so the deduplication and the drop of zero-length
+/// spans happen once, here (`M245`).
+pub(super) fn line_rows(
+    files: &[crate::source::SourceFile],
+    lines: &[(u64, crate::diag::Span)],
+) -> (Vec<String>, Vec<LineRow>) {
+    let (names, remap) = line_files(files);
     let mut rows: Vec<LineRow> = Vec::new();
     for (offset, span) in lines {
         // A span of no length names no line: an operation the front end made up carries `Span::at(0)`, and a
@@ -308,8 +323,7 @@ pub(super) fn sections_for(
         });
     }
     rows.sort_by_key(|row| row.address);
-    let unit = files.first().map_or("", |file| file.name());
-    sections(unit, &names, &rows, low_pc, high_pc, globals, functions)
+    (names, rows)
 }
 
 /// Build the three sections for one compilation unit.

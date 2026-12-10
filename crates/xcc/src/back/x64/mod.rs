@@ -21,6 +21,7 @@
 //! - [`coff`] is the object file: one `.text`, function symbols, and the relocations a call needs.
 //! - this file is the seam: refusal type, the entry point, and the tests that say the seam fits.
 
+pub(crate) mod codeview;
 pub(crate) mod coff;
 pub(crate) mod coff_read;
 pub(crate) mod dwarf;

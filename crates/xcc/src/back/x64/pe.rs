@@ -575,8 +575,9 @@ impl<'a> Program<'a> {
         // **`-g`, and nothing else decides**: on `sqlite3.c` the debug sections are 23% of the object, and an
         // image carries them the same way, so a host that will not debug does not pay for them (`M228`).
         if self.debug_info {
+            let (names, rows) = dwarf::line_rows(self.files, &rows);
             self.debug =
-                dwarf::sections_for(self.files, &rows, text_address, end, &described, &functions);
+                dwarf::sections_for(&names, &rows, text_address, end, &described, &functions);
         }
         let sizes = Sizes::of(self);
         let sections = Sections::new(sizes);

@@ -852,6 +852,46 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M245 - 2026-12-01 - the line table, in the other compiler's format
+
+`11.5` phase A1: `.debug$S` in the object, with the string table, a checksum per file, and the line subsection. The
+gate is the one that matters to a person debugging: **does `link.exe` accept it, and does the PDB it builds carry
+our lines back out?**
+
+```text
+llvm-pdbutil dump -l  our-object.obj
+  C:/Users/xiaos/AppData/Local/Temp/cv1.c (MD5: 1EA220E61C24E10D7D27D0AFA8768F9F)
+    0000:00000000-0000001B, line/addr entries = 4
+       2 00000000 !   3 00000006 !   7 00000015 !   7 0000001A !
+
+link.exe -DEBUG -DLL -NOENTRY our-object.obj -PDB:xcc_cv.pdb
+llvm-pdbutil dump -l  xcc_cv.pdb        -> the same four entries, from the PDB
+```
+
+**The layout was read off two writers, not recalled.** `cl.exe -Z7` and `clang-cl -Z7` were compiled on the same
+four-line program and their `.debug$S` sections dumped byte by byte, which settled three things a specification
+would have taken longer to settle and I would have got wrong:
+
+1. **`MD5` matches**: our digest of the source is `1EA220E6...`, character for character what `clang-cl` wrote for
+   the same file - so the hash is right before it is used for anything.
+2. **A file block's size counts its own header**: `12 + 8n`, measured from `cl.exe`'s three-entry block of `0x24`.
+3. **`NameIndex` does not address the string table.** Both reference writers put **0** where the first name's
+   string offset is **1**, and a reader given 1 answers `(unknown file name offset 1)`. It addresses the *checksum*
+   table. A plausible reading of the format produced a file that parsed and named nothing.
+
+`MD5` is written here rather than pulled in: sixteen bytes of digest, one known-answer test (`md5("")` and
+`md5("abc")`), and the test caught the rotate step - `b` must receive **its own old value** plus the rotation, which
+the first version dropped. Without a fixed vector that defect ships and every checksum is silently wrong; with one
+it fails on the first run, which is what happened.
+
+**And the rows are shared**: `dwarf::line_rows` builds them once and both formats render the same list, so a
+disagreement between the line program and the line subsection is not expressible. That was a refactor of code that
+already worked, done because the alternative was two implementations of "which file is this address in".
+
+Gates: 246 unit, 58 parse, 65 exe, 19 real, 6 invalid, 8 x64, 41 CLI, 5 hostile; fmt and clippy clean with and
+without `--features allocation-count`. `--verify` still `No errors` on the DWARF side, which the refactor had to
+leave alone.
+
 ### M244 - 2026-12-01 - the reference measured, and the number we were quoting had drifted
 
 Phase `A4` of `M11.5` says: measure the target before writing any of it. Done, on `sqlite3.c`, with the MSVC
