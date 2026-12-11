@@ -852,6 +852,37 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M248 - 2026-12-01 - the tool built, and it answered on its first run
+
+`crates/xcc/tools/codeview_splice.py`: rewrite a COFF object's `.debug$S` and point the linker at the result, so an
+experiment costs a second instead of a compiler rebuild. Both operations **rebase the `End` field** of every
+surviving `S_GPROC32`, because that field is a byte offset inside the subsection and a record left pointing into a
+gap would make the tool manufacture the corruption it is looking for. The rewrite never rebuilds the file: new
+section bytes are appended and the section header repointed, so the symbol table, the string table and every other
+section stay exactly where they were.
+
+`--self-test` asserts the three things every answer depends on, and nothing that would fail when the milestone
+succeeds: a parse and re-encode of a real object's `.debug$S` is **byte-identical**; a rewrite that changes nothing
+**still links clean**; and a one-record drop removes **exactly that record's bytes**.
+
+**What it found on its first run** - the fact three rebuilds had failed to produce:
+
+```text
+CORRUPT | symbols of ours.obj inside clean.obj      <- our records inside cl.exe's object
+clean   | symbols of clean.obj inside ours.obj      <- cl.exe's records inside our object
+```
+
+The fault is in **our symbol records** and nowhere else: the line subsection, the string table, the checksums, the
+section flags and the file layout all transplant into `cl.exe`'s object and link clean. And the per-record sweep
+answered the next question the same way - dropping **any single** record still answers `CORRUPT`, so it is not one
+bad record but something common to them.
+
+Before this run, "the symbol stream is corrupt" was the finest statement available; now the stream is the only
+suspect and a variant costs a second. The remaining experiment is the mirror image - inject one of our records into
+`cl.exe`'s known-good stream at a time - which needs one flag and no new mechanism.
+
+A2's code is not in this commit; the tool is, with its fixtures built on demand rather than committed.
+
 ### M247 - 2026-12-01 - A2's second hypothesis, rejected, and the tool the next one needs
 
 **Neither of the two experiments `M246` named was run.** `M246` asked for clang's exact `S_COMPILE3` payload and for
