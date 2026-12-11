@@ -2039,9 +2039,11 @@ empty before CodeView is built on it.
       rejected whatever else is emitted; without one it is accepted - so the warning is reached **only when `0xF1`
       is there**, which is weaker than saying the fault is inside it. Note that neither experiment `M246` named was
       actually run; both were replaced by cheaper ones, which is the habit the tool exists to end.
-      **The next step is a tool, not a hypothesis**: `crates/xcc/tools/codeview_splice.py` rebuilds our object with a
-      chosen `.debug$S`, drops in `cl.exe`'s measured symbol bytes, then replaces one record at a time and links after
-      each; `--self-test` proves a no-op rebuild is byte-identical. The search so far is in `AUDIT` `M246`/`M247`.
+      **The tool exists** (`M248`): `crates/xcc/tools/codeview_splice.py` rewrites an object's `.debug$S` and links
+      it, with `--self-test` and a `--symbols-from` substitution. Its first run settled where the fault is - our
+      **symbol records**, not the object: `cl.exe`'s records inside our object link clean, ours inside `cl.exe`'s do
+      not. Dropping any *single* record still answers `CORRUPT`, so it is common to them rather than one bad record.
+      Next: inject one of our records at a time into `cl.exe`'s known-good stream - one flag, no new mechanism.
       Gate as before, and it is not met yet.
 - [ ] **A3** `.debug$T`: the structured types, `LF_PROCEDURE`, `LF_ARGLIST`, `LF_STRUCTURE`, `LF_POINTER`, with
       forward references where a type refers to itself.
