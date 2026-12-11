@@ -852,6 +852,30 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M251 review 2 - 2026-12-01 - the release's own numbers, and a tag that cannot be corrected
+
+`v0.1.28` shipped with two countable claims in it, and one of them disagreed with the audit.
+
+**"six measured experiments"** in the README, against **"five targeted variants"** in `M251` - the same fact, one
+off, in the two files a reader is most likely to consult. The five are the substitutions and the promotion
+(`S_OBJNAME`, `S_COMPILE3`, `S_FRAMEPROC`, `S_GPROC32` -> `_ID` with types, and the debug range); the sixth thing
+that was tried, dropping records, is the experiment `M249` established is **invalid** - it corrupts `cl.exe`'s own
+object - so counting it as a variant was wrong in the direction of flattery. The README now names the five and what
+makes them one family.
+
+**And the tag message says eleven claims were corrected. Nobody counted.** Enumerating them gives twelve: the
+missing `llvm-pdbutil verify`, `S_STRINGTABLE`/`S_FILECHKSMS` naming, GSI-and-publics conflation, the dead paragraph,
+`2.98x` against `2.939x`, the README's 977 468 bytes, "clang's exact bytes", "the stream stops after `S_OBJNAME`",
+"`.debug$T` has no records", "entirely inside `0xF1`", the `link.exe` exit code read from a pipeline, and the two
+experiments reported as run that were not.
+
+A pushed tag cannot be edited without rewriting history, so the correction lives here: **a number in a message that
+nobody counted is a guess wearing a fact's clothes**, and a tag message is the worst place for one because it is the
+one thing this repository cannot fix in a follow-up commit. The rule the next release gets: enumerate, or say
+"several".
+
+Neither edit touches code; 246 unit tests unchanged, fmt and clippy clean, and the tag stands with its commit.
+
 ### M251 review - 2026-12-01 - two defects in the tool, and two documents that disagreed about the park
 
 **`with_new_section` dropped the optional header.** It copied the file header, then jumped straight to the section
