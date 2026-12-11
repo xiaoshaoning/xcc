@@ -852,6 +852,51 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M249 - 2026-12-01 - three defects in the tool, and the experiment it must not run
+
+The splice tool was reviewed by using it, and using it found more than reading it had.
+
+**`LNK4209` is a warning and `link.exe` exits non-zero for it.** The first verdict rule checked the return code first,
+so every corrupt variant was reported `failed` - and every *clean* variant reported `clean`, which made the tool's
+answers look like data. Warning first, return code second, and three verdicts rather than two: `clean`, `corrupt`,
+`failed`, because a link that never ran returns no `LNK4209` either and reading that absence as success is the defect
+class this project has a rule against. `--self-test` now proves the verdict can fail, with a truncated object that
+must answer `failed`.
+
+**This also corrects a measurement in `M245` and `M246`.** Both recorded "`link.exe` exit 0" - read from `$?` after a
+pipeline, which is `tail`'s status, not the linker's. The claim should have been "no `LNK4209` in the output", which
+is what those runs actually established.
+
+**A global record index did not span the symbols subsections.** `cl.exe` emits several `0xF1` subsections - one for
+the module and its functions, then one after each line subsection - so counting only the first and then indexing into
+the third answered `IndexError`. The tool's unit is a record in the object, and `count_of` and `splice` now agree
+about that.
+
+**And the experiment the tool was built to run is invalid.** Dropping **any single record from `cl.exe`'s own
+object** also answers `LNK4209`:
+
+```text
+corrupt | drop record 0 ... corrupt | drop record 6          (cl.exe's object, every record in turn)
+```
+
+Removal is inherently destructive: a `S_DEFRANGE` binds to the `S_LOCAL` before it, so the neighbours of a removed
+record are left dangling. A drop-based bisect therefore measures **the removal**, not the record - the same mistake
+as a measurement whose baseline moves with the change.
+
+**What survives from `M248`**: the substitution result, which is not a removal -
+
+```text
+CORRUPT | symbols of ours.obj inside clean.obj
+clean   | symbols of clean.obj inside ours.obj
+```
+
+so the tool gained `--substitute-kind --sample <obj>`, which replaces every record of one kind with the sample's and
+leaves the stream coherent. That is the next experiment, and it is a second per kind.
+
+A2's code is not in this commit (a second attempt at restoring it was reverted mid-edit rather than half-applied),
+and the tool's own state is checked by `--self-test`: round trip identical, no-op rewrite clean, a drop removes
+exactly one record, and a broken object is not called clean.
+
 ### M248 - 2026-12-01 - the tool built, and it answered on its first run
 
 `crates/xcc/tools/codeview_splice.py`: rewrite a COFF object's `.debug$S` and point the linker at the result, so an

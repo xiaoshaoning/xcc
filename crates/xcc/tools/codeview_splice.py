@@ -8,6 +8,8 @@ each one cost a second.
 
 Two operations on a COFF object, and each produces a file the linker can be pointed at:
 
+    --substitute-kind <hex> --sample <obj>
+                           replace every record of that kind with the sample's
     --drop-kind <hex>      drop every symbol record of that kind
     --drop-record <n>      drop the n-th symbol record, counting from zero
 
@@ -160,14 +162,28 @@ def rebase(records, removed_at, removed_len):
         parent, end, nxt = struct.unpack_from("<III", payload, 0)
         body = bytearray(payload)
         for field, value in ((4, end), (0, parent), (8, nxt)):
-            if value and value >= removed_at + removed_len:
+            if not value:
+                continue
+            if removed_at < value < removed_at + removed_len:
+                # **A record whose target was removed is not a variant, it is a bug in the removal**: its `End`
+                # would point at whichever record slid into the gap, and the linker would answer about that
+                # instead of about the record under test.
+                raise SystemExit(
+                    f"a surviving record's End ({value}) points inside the removed bytes "
+                    f"[{removed_at}, {removed_at + removed_len})"
+                )
+            if value >= removed_at + removed_len:
                 struct.pack_into("<I", body, field, value - removed_len)
         shifted[index] = [kind, bytes(body)]
     return shifted
 
 
 def link_verdict(path, workdir):
-    """What `link.exe` says about this object: True when it carries no `LNK4209`."""
+    """What `link.exe` says about this object: `clean`, `corrupt` (`LNK4209`) or `failed` (no output at all).
+
+    **Three answers and not two**: a link that never ran - a malformed object, a missing file - returns no
+    `LNK4209` either, and reporting that as `clean` would turn every broken variant into a false acquittal.
+    """
     out = os.path.join(workdir, "spliced.dll")
     pdb = os.path.join(workdir, "spliced.pdb")
     result = subprocess.run(
@@ -187,7 +203,13 @@ def link_verdict(path, workdir):
         errors="replace",
     )
     text = result.stdout + result.stderr
-    return "LNK4209" not in text, text.strip()
+    # **`LNK4209` first**: it is a *warning*, and `link.exe` still exits non-zero when it has emitted one, so a
+    # return-code-first rule reported every corrupt variant as "failed" and the tool's own answers became noise.
+    if "LNK4209" in text:
+        return "corrupt", text.strip()
+    if result.returncode != 0:
+        return "failed", text.strip()
+    return "clean", text.strip()
 
 
 def read_error(text):
@@ -220,7 +242,11 @@ def build_fixtures(workdir):
         capture_output=True,
         check=True,
     )
-    compiler = os.environ.get("XCC", "target/debug/xcc.exe")
+    # **Resolved from this file, not from the caller's directory**: a relative default is an invitation to a
+    # mysterious "no such file" from whatever cwd the tool happened to be run in.
+    compiler = os.environ.get("XCC") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "target", "debug", "xcc.exe"
+    )
     subprocess.run([compiler, "-g", "-c", "-o", ours, source], check=True, capture_output=True)
     return clean, ours
 
@@ -240,8 +266,8 @@ def self_test():
         obj = Object(open(clean, "rb").read())
         same = os.path.join(workdir, "same.obj")
         open(same, "wb").write(obj.with_section(".debug$S", obj.bytes_of(".debug$S")))
-        ok, text = link_verdict(same, workdir)
-        assert ok, f"a no-op rewrite stopped linking cleanly: {read_error(text)}"
+        verdict, text = link_verdict(same, workdir)
+        assert verdict == "clean", f"a no-op rewrite did not link cleanly ({verdict}): {read_error(text)}"
 
         # **Dropping a record removes exactly that record's bytes** - if it removed more, every bisect answer would
         # be about the removal rather than the record.
@@ -256,44 +282,57 @@ def self_test():
         assert len(after) == len(body) - first, "a drop removed a different number of bytes than the record has"
         assert parse_symbols(after) == records[1:], "the records after the dropped one are not the ones that were there"
 
-        ok, _ = link_verdict(ours, workdir)
+        # **The verdict can fail**: without this, `link_verdict` could return `clean` for everything and the
+        # self-test would still pass, which is the shape this project keeps finding.
+        broken = os.path.join(workdir, "broken.obj")
+        open(broken, "wb").write(open(clean, "rb").read()[:64])
+        verdict, _ = link_verdict(broken, workdir)
+        assert verdict == "failed", f"an object that cannot link answered {verdict}"
+
+        verdict, _ = link_verdict(ours, workdir)
     print(
         "self-test: round trip identical, no-op rewrite links clean, a drop removes exactly one record;"
-        f" xcc's object today is {'clean' if ok else 'still CORRUPT'} (reported, not asserted)"
+        f" xcc's object today is {verdict} (reported, not asserted)"
     )
 
 
 def count_of(path):
-    data = Object(open(path, "rb").read()).bytes_of(".debug$S")
-    for kind, body in parse_codeview(data):
+    """Every symbol record in the object, **across all of its symbols subsections**.
+
+    A compiler may emit several: `cl.exe` writes one for the module and its functions, then one after each line
+    subsection. The tool's unit is a record in the object, so an index has to span them - a first version counted
+    only the first subsection and then indexed into the third.
+    """
+    obj = Object(open(path, "rb").read())
+    total = 0
+    for kind, body in parse_codeview(obj.bytes_of(".debug$S")):
         if kind == DEBUG_S_SYMBOLS:
-            return len(parse_symbols(body))
-    return 0
+            total += len(parse_symbols(body))
+    return total
 
 
-def splice(path, drop=None, drop_kind=None, keep=None):
+def splice(path, drop=None, drop_kind=None):
     """Our `.debug$S` with some symbol records removed, ready to write."""
     obj = Object(open(path, "rb").read())
     subsections = parse_codeview(obj.bytes_of(".debug$S"))
     out = []
+    seen = 0
     for kind, body in subsections:
         if kind != DEBUG_S_SYMBOLS:
             out.append([kind, body])
             continue
         records = parse_symbols(body)
         positions = symbol_positions(records)
+        removed_at, removed_len, keep_records = 0, 0, records
         if drop_kind is not None:
             removed_at, removed_len, keep_records = _slice_by_kind(records, positions, drop_kind)
-        elif drop is not None:
-            at = positions[drop]
-            length = 2 + len(records[drop][1])
-            length += -(positions[drop] + length) % 4
-            removed_at, removed_len = at, length
-            keep_records = [r for i, r in enumerate(records) if i != drop]
-        else:
-            removed_at, removed_len, keep_records = 0, 0, records
-        if keep is not None:
-            keep_records = keep_records[:keep]
+        elif drop is not None and seen <= drop < seen + len(records):
+            here = drop - seen
+            length = 2 + len(records[here][1])
+            length += -(positions[here] + length) % 4
+            removed_at, removed_len = positions[here], length
+            keep_records = [r for i, r in enumerate(records) if i != here]
+        seen += len(records)
         if removed_len:
             keep_records = rebase(keep_records, removed_at, removed_len)
         out.append([kind, encode_symbols(keep_records)])
@@ -341,9 +380,9 @@ def main():
         swap = splice_with(path, other)
         out = os.path.join(workdir, "swap.obj")
         open(out, "wb").write(Object(open(path, "rb").read()).with_section(".debug$S", swap))
-        ok, text = link_verdict(out, workdir)
-        print(f"{'clean ' if ok else 'CORRUPT'} | symbols of {os.path.basename(other)} inside {os.path.basename(path)}")
-        if not ok and "LNK4209" not in text:
+        verdict, text = link_verdict(out, workdir)
+        print(f"{verdict:7} | symbols of {os.path.basename(other)} inside {os.path.basename(path)}")
+        if verdict == "failed":
             print(f"          {read_error(text)}")
         return
     variants = []
@@ -357,9 +396,9 @@ def main():
     for label, content in variants:
         out = os.path.join(workdir, "variant.obj")
         open(out, "wb").write(Object(open(path, "rb").read()).with_section(".debug$S", content))
-        ok, text = link_verdict(out, workdir)
-        print(f"{'clean ' if ok else 'CORRUPT'} | {label}")
-        if not ok and "LNK4209" not in text:
+        verdict, text = link_verdict(out, workdir)
+        print(f"{verdict:7} | {label}")
+        if verdict == "failed":
             print(f"          {read_error(text)}")
 
 
