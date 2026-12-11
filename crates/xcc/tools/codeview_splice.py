@@ -76,6 +76,11 @@ class Object:
                 return section
         raise SystemExit(f"no section named {name}")
 
+    def has(self, name):
+        """Whether the object has this section - **a question, so it has an answer**: `section()` raises, and using
+        that exception to steer the program made "does it have one?" look like an error path (`M251` review)."""
+        return any(section["name"] == name for section in self.sections)
+
     def bytes_of(self, name):
         section = self.section(name)
         return bytes(self.data[section["ptr"] : section["ptr"] + section["size"]])
@@ -90,6 +95,10 @@ class Object:
         out = bytearray(self.data[:20])
         struct.pack_into("<H", out, 2, self.nsec + 1)
         old_table = 20 + self.opt
+        # **The optional header sits between the file header and the section table** and is copied, not skipped:
+        # an object without one is the common case, and a tool that only works for the common case says so in an
+        # assertion rather than by quietly dropping bytes (`M251` review).
+        out.extend(self.data[20:old_table])
         out.extend(self.data[old_table : old_table + 40 * self.nsec])
         shift = 40
         for i in range(self.nsec):
@@ -492,11 +501,11 @@ def main():
         code = promote_to_id(obj.bytes_of(".debug$S"))
         rewritten = obj.with_section(".debug$S", code)
         named = Object(rewritten)
-        try:
-            named.section(".debug$T")
-            done = rewritten
-        except SystemExit:
-            done = named.with_new_section(".debug$T", type_stream())
+        done = (
+            rewritten
+            if named.has(".debug$T")
+            else named.with_new_section(".debug$T", type_stream())
+        )
         out = os.path.join(workdir, "typed.obj")
         open(out, "wb").write(done)
         verdict, text = link_verdict(out, workdir)

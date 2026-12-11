@@ -2042,11 +2042,21 @@ empty before CodeView is built on it.
       **The tool exists** (`M248`): `crates/xcc/tools/codeview_splice.py` rewrites an object's `.debug$S` and links
       it, with `--self-test` and a `--symbols-from` substitution. Its first run settled where the fault is - our
       **symbol records**, not the object: `cl.exe`'s records inside our object link clean, ours inside `cl.exe`'s do
-      not. Dropping any *single* record still answers `CORRUPT`, so it is common to them rather than one bad record.
-      Next: inject one of our records at a time into `cl.exe`'s known-good stream - one flag, no new mechanism.
-      Gate as before, and it is not met yet.
+      not.
+      **Rejected one at a time** (`M249`-`M251`), each in a command: `S_OBJNAME`, `S_COMPILE3` and `S_FRAMEPROC`
+      substituted from `cl.exe`; `S_GPROC32` promoted to `S_GPROC32_ID` with a **valid** type stream behind it (the
+      stream proven by a control: `cl.exe`'s object with our records appended links clean); and the function's debug
+      range set to `0..codesize-1`. All five still answer `LNK4209`, so **the type stream is not the cause** and
+      `A3` cannot unblock this.
+
+      **Parked on demand, not on difficulty.** The trigger is a machine with Visual Studio or WinDbg that wants to
+      open an xcc-built image: `A1` already gives it a line table, and function and variable records are worth
+      building when something can read them. The evidence and every exclusion are in `AUDIT` `M246`-`M251`, so the
+      next attempt starts from them rather than from the format.
 - [ ] **A3** `.debug$T`: the structured types, `LF_PROCEDURE`, `LF_ARGLIST`, `LF_STRUCTURE`, `LF_POINTER`, with
-      forward references where a type refers to itself.
+      forward references where a type refers to itself. **Parked with `A2`, and no longer a prerequisite for it**:
+      the type stream was the stated reason `A2` came second, and `M251` measured that a valid type stream does not
+      make `link.exe` accept our symbols.
       Gate: `llvm-pdbutil dump --obj --types` on our object and on `clang-cl /Z7`'s object agree on the *records we
       claim to support*, and `link /DEBUG` builds a PDB that `llvm-pdbutil pdb2yaml` reads end to end.
 - [x] **A4** **Measured 2026-12-01**, sqlite3.c, `cl -Z7 -c` against `xcc -g -c`:

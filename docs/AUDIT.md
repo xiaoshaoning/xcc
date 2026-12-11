@@ -852,6 +852,30 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M251 review - 2026-12-01 - two defects in the tool, and two documents that disagreed about the park
+
+**`with_new_section` dropped the optional header.** It copied the file header, then jumped straight to the section
+table - so an object with a `SizeOfOptionalHeader` would have had those bytes deleted and every offset after them
+wrong by the difference. Every object this tool had been pointed at has no optional header, which is exactly why the
+defect was invisible: **a tool that only works for the common case has to say so in an assertion**, and this one said
+nothing.
+
+**A missing section was an exception used as a question.** `promote_to_id` asked "does the object have a `.debug$T`?"
+by catching `SystemExit` from `section()`, so the normal case of an object without one ran through an error path.
+`Object::has(name)` is the answer to the question and `section()` keeps its raise for the case where a section is
+required.
+
+**And the plan and the audit disagreed about the park.** `AUDIT` `M251` recorded that `A2` and `A3` are parked
+together, on demand; `PLAN.md` still said the next step was to inject one record at a time into `cl.exe`'s stream.
+Two documents, one milestone, different states - the same failure this arc has found twenty times, and the reason
+`PLAN.md` now carries the whole exclusion list and the trigger that would unpark the work, instead of a next step
+that has already been taken.
+
+`A3`'s entry said it was a prerequisite for `A2`; `M251` measured that it is not, and the line now says so.
+
+Tool: `--self-test` green after both edits, including the verdict control and the no-op rewrite. No compiler code
+changed.
+
 ### M251 - 2026-12-01 - the type stream is not the cause, so A3 would not unblock A2
 
 The experiment `M250` named was run, with a control that made it worth running.
