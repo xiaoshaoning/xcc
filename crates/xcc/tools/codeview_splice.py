@@ -6,16 +6,24 @@ the same shapes `cl.exe` writes, while `link.exe` answers `LNK4209: debug inform
 module's symbols. Three hypotheses died to experiments that each cost a compiler rebuild and a revert; this makes
 each one cost a second.
 
-Two operations on a COFF object, and each produces a file the linker can be pointed at:
+Operations on a COFF object, each producing a file the linker can be pointed at. **Every one of them reports a
+verdict** - `clean`, `corrupt` (`LNK4209`) or `failed` - because a link that never ran returns no `LNK4209` either:
 
+    <obj>                              drop each symbol record in turn, one variant per record
+    --drop-kind <hex>                  drop every record of that kind     (invalid: see below)
+    --drop-record <n>                  drop the n-th record in the object (invalid: see below)
+    --symbols-from <obj>               use another object's symbols subsection
     --substitute-kind <hex> --sample <obj>
-                           replace every record of that kind with the sample's
-    --drop-kind <hex>      drop every symbol record of that kind
-    --drop-record <n>      drop the n-th symbol record, counting from zero
+                                       replace every record of that kind with the sample's
+    --promote-to-id                    rewrite S_GPROC32 as the S_GPROC32_ID cl.exe writes, with a type stream
 
-Both **rebase** the `End` field of every surviving `S_GPROC32`: that field is a byte offset *within* the symbols
-subsection, so removing bytes ahead of it moves it, and a record left pointing at the wrong place would make the
-tool manufacture the corruption it is trying to find.
+**The two drop modes are kept for what they proved, not for what they measure**: dropping any single record makes
+`link.exe` answer `LNK4209` even in `cl.exe`'s own object, because a `S_DEFRANGE` binds to the `S_LOCAL` before it.
+A removal experiment measures the removal. Substitution is the mode that isolates a record.
+
+The drop modes **rebase** the `End` field of every surviving `S_GPROC32`: that field is a byte offset *within* the
+symbols subsection, so removing bytes ahead of it moves it, and a record left pointing at the wrong place would make
+the tool manufacture the corruption it is trying to find.
 
 The rewrite never rebuilds the file: new section bytes are appended and the section header is pointed at them, which
 leaves every other offset in the object untouched. `--self-test` proves both halves of that claim - a parse and

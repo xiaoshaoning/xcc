@@ -2049,6 +2049,12 @@ empty before CodeView is built on it.
       range set to `0..codesize-1`. All five still answer `LNK4209`, so **the type stream is not the cause** and
       `A3` cannot unblock this.
 
+      **Untested, and cheap** (`M252`): every `S_GPROC32` we write carries `segment = 0`, which means "no section",
+      and `link.exe` reconciles CodeView records against the object's sections. A fabricated stream was tried three
+      ways and rejected itself (corrupt in `cl.exe`'s and `clang-cl`'s objects too), so the hypothesis stands where it
+      started: test it with the compiler's own writer, one field changed, not with a second implementation of the
+      format.
+
       **Parked on demand, not on difficulty.** The trigger is a machine with Visual Studio or WinDbg that wants to
       open an xcc-built image: `A1` already gives it a line table, and function and variable records are worth
       building when something can read them. The evidence and every exclusion are in `AUDIT` `M246`-`M251`, so the

@@ -873,10 +873,12 @@ corrupt | fabricated symbols, segment=9
 runs said anything about the segment. Without that control the result would have read as "the segment is not the
 cause" - a fact nothing measured.
 
-**The mode is deleted**, not fixed under time pressure. The suspect is inside `fabricated_symbols` itself - its
-padding arithmetic counts the length and kind fields twice when it pads, which is exactly the class of defect the
-real writer had (`M246`), and an experiment tool that manufactures an invalid input is worse than the experiment not
-being run: it produces confident answers about the wrong object.
+**The mode is deleted**, not fixed under time pressure, and the reason is written as a suspicion rather than a
+diagnosis: the padding expression mixed a **post-extension length with the payload size**
+(`-(len(out) + len(payload) + 4) % 4`), which is arithmetic no reader can justify - the same class of defect the real
+writer had (`M246`). That is where a next attempt would look; it was not measured, because the function is gone and
+an experiment tool that manufactures an invalid input is worse than the experiment not being run: it produces
+confident answers about the wrong object.
 
 **The segment hypothesis is therefore worth exactly what it was before: untested.** The next attempt should test it
 with a *writer* that is known good - the parked compiler code, restored and changed in one field - rather than with a
