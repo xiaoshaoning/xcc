@@ -852,6 +852,41 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M253 - 2026-12-01 - two more fields excluded, this time with the writer that is known good
+
+`M252` said the segment hypothesis should be tested with the compiler's own writer rather than a second
+implementation of the format, and that is what this run did: A2's symbol emission restored, one field changed, one
+object linked.
+    segment = 1        -> corrupt        (it was 0, "no section")
+    End     = 0        -> corrupt        (both reference writers leave the end offset zero; we patched it)
+Both rejected, and neither was confounded by a hand-built stream: the records came from the writer that `llvm-pdbutil`
+has been reading correctly since `M246`, and each variant changed exactly one field of it.
+
+**Seven exclusions now**, each with the measurement that produced it:
+
+| tried | result |
+|---|---|
+| function records removed entirely | still corrupt (`M247`) |
+| symbols subsection moved first | still corrupt (`M246`) |
+| `S_OBJNAME`, `S_COMPILE3`, `S_FRAMEPROC` taken from `cl.exe` | still corrupt (`M250`) |
+| `S_GPROC32` -> `S_GPROC32_ID` + a valid type stream | still corrupt (`M251`) |
+| debug range `0..codesize-1` | still corrupt (`M251`) |
+| `segment = 1` | still corrupt (`M253`) |
+| `End = 0` | still corrupt (`M253`) |
+
+What is left is not a field: **the pairing** of these records with this object. `cl.exe`'s symbols inside our object
+link clean, so the section, the file layout and the line table are all acceptable to the linker; our symbols inside
+`cl.exe`'s object do not, so the records are not. Every field of every record has now been either substituted for a
+reference writer's or shown not to matter, which points at something about the records **as a set** - their count,
+their spacing, or a record kind that has to accompany them and does not.
+
+That is a different kind of question from "which field", and it needs a different instrument: **a minimal stream**,
+grown one record at a time from `cl.exe`'s own, in `cl.exe`'s own object, replacing its symbols - the one direction
+that has not been run and the one where every step starts from a clean file.
+
+A2 is parked, and this entry is the reason it stays parked: nine experiments have not found the fault, and none of
+them was cheap enough to run ten more of.
+
 ### M252 - 2026-12-01 - a fabricated stream that was measured wrong, and the control that said so
 
 The next hypothesis was cheap and had not been tried: `link.exe` reconciles CodeView records against the object's
