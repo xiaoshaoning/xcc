@@ -80,6 +80,42 @@ class Object:
         section = self.section(name)
         return bytes(self.data[section["ptr"] : section["ptr"] + section["size"]])
 
+    def with_new_section(self, name, content):
+        """A copy of this object with a section **it does not have yet**.
+
+        The section table sits directly after the file header, so adding a header shifts every byte after it - and
+        every pointer in the file has to move with them. That is the whole cost of adding `.debug$T` to an object
+        written by a compiler that emits no types (`M251`).
+        """
+        out = bytearray(self.data[:20])
+        struct.pack_into("<H", out, 2, self.nsec + 1)
+        old_table = 20 + self.opt
+        out.extend(self.data[old_table : old_table + 40 * self.nsec])
+        shift = 40
+        for i in range(self.nsec):
+            at = 20 + 40 * i
+            for field in (20, 24, 28):  # raw data, relocations, line numbers
+                (value,) = struct.unpack_from("<I", out, at + field)
+                if value:
+                    struct.pack_into("<I", out, at + field, value + shift)
+        header = bytearray(40)
+        header[0 : len(name)] = name.encode("latin1")
+        body = self.data[old_table + 40 * self.nsec :]
+        struct.pack_into("<II", header, 16, len(content), len(out) + 40 + len(body))
+        # **The characteristics are copied from the reference objects**, not invented: `cl.exe` writes
+        # `0x42100040` for both `.debug$S` and `.debug$T` - initialised data, discardable, readable - and a section
+        # with zero flags is what made a hand-built type stream unlinkable (`M251`).
+        struct.pack_into("<I", header, 36, 0x42100040)
+        out.extend(header)
+        out.extend(body)
+        while len(out) % 4 != 0:
+            out.append(0)
+        out.extend(content)
+        symbol_table = struct.unpack_from("<I", out, 8)[0]
+        if symbol_table:
+            struct.pack_into("<I", out, 8, symbol_table + shift)
+        return bytes(out)
+
     def with_section(self, name, content):
         """A copy of this object whose named section holds `content`.
 
@@ -339,6 +375,50 @@ def splice(path, drop=None, drop_kind=None):
     return encode_codeview(out)
 
 
+# CodeView type records, which live in `.debug$T` and are numbered from 0x1000 in the order they appear.
+LF_ARGLIST = 0x1201
+LF_PROCEDURE = 0x1008
+T_INT4 = 0x0074
+
+
+def type_stream():
+    """The smallest type stream a function record can point at: an empty argument list and a procedure.
+
+    **Numbered, not named**: a type is addressed by `0x1000 + its position`, so the argument list must come first -
+    it is what the procedure refers to - and a reader that meets a forward reference before its target is entitled
+    to call the stream corrupt.
+    """
+    out = bytearray(struct.pack("<I", CV_SIGNATURE_C13))
+    arglist = struct.pack("<I", 0)  # no arguments described
+    out.extend(struct.pack("<HH", len(arglist) + 2, LF_ARGLIST))
+    out.extend(arglist)
+    out.extend(b"\0" * (-len(out) % 4))
+    procedure = struct.pack("<IBBHI", T_INT4, 0, 0, 0, 0x1000)
+    out.extend(struct.pack("<HH", len(procedure) + 2, LF_PROCEDURE))
+    out.extend(procedure)
+    out.extend(b"\0" * (-len(out) % 4))
+    return bytes(out)
+
+
+def promote_to_id(codeview_bytes, type_index=0x1001):
+    """`S_GPROC32` records rewritten as `S_GPROC32_ID`, carrying a type index instead of zero."""
+    out = []
+    for kind, body in parse_codeview(codeview_bytes):
+        if kind != DEBUG_S_SYMBOLS:
+            out.append([kind, body])
+            continue
+        records = []
+        for record_kind, payload in parse_symbols(body):
+            if record_kind == 0x1110 and len(payload) >= 28:
+                body_of = bytearray(payload)
+                struct.pack_into("<I", body_of, 24, type_index)
+                records.append([0x1147, bytes(body_of)])
+            else:
+                records.append([record_kind, payload])
+        out.append([kind, encode_symbols(records)])
+    return encode_codeview(out)
+
+
 def substitute_kind(target, source, kind):
     """Every record of `kind` in `target` replaced by the corresponding one from `source`.
 
@@ -407,6 +487,23 @@ def main():
     workdir = tempfile.mkdtemp()
     # **The direction that separates "our records are wrong" from "our object is wrong"**: put one object's symbols
     # into the other's and link. A clean answer means the records transplant and the fault is elsewhere in the file.
+    if "--promote-to-id" in sys.argv:
+        obj = Object(open(path, "rb").read())
+        code = promote_to_id(obj.bytes_of(".debug$S"))
+        rewritten = obj.with_section(".debug$S", code)
+        named = Object(rewritten)
+        try:
+            named.section(".debug$T")
+            done = rewritten
+        except SystemExit:
+            done = named.with_new_section(".debug$T", type_stream())
+        out = os.path.join(workdir, "typed.obj")
+        open(out, "wb").write(done)
+        verdict, text = link_verdict(out, workdir)
+        print(f"{verdict:7} | S_GPROC32_ID with a type stream")
+        if verdict == "failed":
+            print(f"          {read_error(text)}")
+        return
     if "--substitute-kind" in sys.argv:
         kind = int(sys.argv[sys.argv.index("--substitute-kind") + 1], 16)
         sample = sys.argv[sys.argv.index("--sample") + 1]

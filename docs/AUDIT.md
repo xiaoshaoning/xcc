@@ -852,6 +852,51 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M251 - 2026-12-01 - the type stream is not the cause, so A3 would not unblock A2
+
+The experiment `M250` named was run, with a control that made it worth running.
+
+**Built**: `type_stream()` writes the smallest type stream a function record can point at - an `LF_ARGLIST`
+(0x1201, empty) and an `LF_PROCEDURE` (0x1008, `int f()`) - and `promote_to_id` rewrites our `S_GPROC32` records as
+the `S_GPROC32_ID` that `cl.exe` writes, carrying the index of that procedure. The tool also gained the ability to
+**add a section the object does not have**, which is what a `.debug$T` is for an object from this compiler: the
+header sits after the section table, so every pointer after it moves by forty bytes.
+
+**The control came first, and it failed** - which is why the result is usable:
+
+```text
+cl.exe's object with OUR type stream in place of its own   -> LNK1103 (corrupt)
+```
+
+Replacing `cl.exe`'s types breaks its own references (`0x1002`, `0x1005`), so that control tested nothing. The
+second control is the right one, and it passed:
+
+```text
+cl.exe's object, our two records APPENDED to its type stream -> clean
+```
+
+**So the encoding is valid, and then the experiment itself:**
+
+```text
+our object, S_GPROC32_ID + a valid type stream            -> corrupt
+our object, debug start/end set to 0..codesize-1          -> corrupt
+```
+
+Five targeted variants now fail to make `link.exe` accept our symbol stream: substituting `S_OBJNAME`, `S_COMPILE3`
+and `S_FRAMEPROC` from `cl.exe`, promoting the function record to `_ID` with a type index, and setting the debug
+range. **The type stream is not the cause**, so `A3` - which is the type stream for real - would not unblock `A2`.
+
+That settles the plan's own deferral: `A2` was parked behind `A3` in the milestone text because the record "carries a
+type index"; it does not need one, and the blocker is elsewhere. A2 and A3 are now parked together, on demand rather
+than on difficulty, and the reason is measured rather than assumed:
+
+**A1 ships and is verified** - a line table `link.exe` accepts and writes into a PDB. A2/A3 would add function and
+variable records that nothing on this machine can read, from a stream `link.exe` rejects for a reason five
+experiments have not found.
+
+Tool state: `--self-test` green, including the verdict control; the type-stream and section-adding modes stay, with
+the controls that proved them. A2's compiler code is not in this commit.
+
 ### M250 - 2026-12-01 - substitution runs, and it names the one record left
 
 `--substitute-kind` had been described but never written - an earlier patch aborted before its write and the mode
