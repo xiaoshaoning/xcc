@@ -339,6 +339,38 @@ def splice(path, drop=None, drop_kind=None):
     return encode_codeview(out)
 
 
+def substitute_kind(target, source, kind):
+    """Every record of `kind` in `target` replaced by the corresponding one from `source`.
+
+    **Substitution and not deletion**: removing a record makes the linker answer `LNK4209` even in `cl.exe`'s own
+    object, because a `S_DEFRANGE` binds to the `S_LOCAL` before it and a removed record leaves its neighbours
+    dangling. A removal experiment therefore measures the removal, not the record (`M249`).
+    """
+    into = parse_codeview(Object(open(target, "rb").read()).bytes_of(".debug$S"))
+    theirs = parse_codeview(Object(open(source, "rb").read()).bytes_of(".debug$S"))
+    pool = []
+    for kind_of, body in theirs:
+        if kind_of == DEBUG_S_SYMBOLS:
+            pool.extend(record for record in parse_symbols(body) if record[0] == kind)
+    if not pool:
+        raise SystemExit(f"{source} has no record of kind {kind_name(kind)}")
+    out = []
+    taken = 0
+    for kind_of, body in into:
+        if kind_of != DEBUG_S_SYMBOLS:
+            out.append([kind_of, body])
+            continue
+        records = []
+        for record_kind, payload in parse_symbols(body):
+            if record_kind == kind and taken < len(pool):
+                records.append(pool[taken])
+                taken += 1
+            else:
+                records.append([record_kind, payload])
+        out.append([kind_of, encode_symbols(records)])
+    return encode_codeview(out)
+
+
 def splice_with(target, source):
     """`target`'s `.debug$S` with `source`'s symbols subsection in place of its own."""
     into = parse_codeview(Object(open(target, "rb").read()).bytes_of(".debug$S"))
@@ -375,6 +407,17 @@ def main():
     workdir = tempfile.mkdtemp()
     # **The direction that separates "our records are wrong" from "our object is wrong"**: put one object's symbols
     # into the other's and link. A clean answer means the records transplant and the fault is elsewhere in the file.
+    if "--substitute-kind" in sys.argv:
+        kind = int(sys.argv[sys.argv.index("--substitute-kind") + 1], 16)
+        sample = sys.argv[sys.argv.index("--sample") + 1]
+        content = substitute_kind(path, sample, kind)
+        out = os.path.join(workdir, "subst.obj")
+        open(out, "wb").write(Object(open(path, "rb").read()).with_section(".debug$S", content))
+        verdict, text = link_verdict(out, workdir)
+        print(f"{verdict:7} | {kind_name(kind)} taken from {os.path.basename(sample)}")
+        if verdict == "failed":
+            print(f"          {read_error(text)}")
+        return
     if "--symbols-from" in sys.argv:
         other = sys.argv[sys.argv.index("--symbols-from") + 1]
         swap = splice_with(path, other)

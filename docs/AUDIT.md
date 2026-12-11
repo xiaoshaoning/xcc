@@ -852,6 +852,33 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M250 - 2026-12-01 - substitution runs, and it names the one record left
+
+`--substitute-kind` had been described but never written - an earlier patch aborted before its write and the mode
+was simply absent, so the first attempt at the experiment silently ran the *drop* sweep instead and printed
+`corrupt | drop record 6`. It exists now:
+
+```text
+corrupt | S_OBJNAME   taken from clean.obj
+corrupt | S_COMPILE3  taken from clean.obj
+corrupt | S_FRAMEPROC taken from clean.obj
+(clean.obj has no S_GPROC32, S_PROC_ID_END or S_REGREL32: it uses S_GPROC32_ID)
+```
+
+So none of the three records this compiler shares with `cl.exe` is the culprit, and the sweep is now pointed at the
+one it does not share: **`S_GPROC32`**. `cl.exe` writes `S_GPROC32_ID` (0x1147), which carries a type index into a
+type stream; this compiler writes `S_GPROC32` (0x1110) with type zero, and has no type records to point at. The
+suspicion is therefore not the record's shape but its *kind* in a module that has no `S_LOCAL`/`S_DEFRANGE`/type
+records behind it - and an object whose type section is empty (tried in `M247`) is not the same as one whose
+function records do not need it.
+
+**What the tool is worth now**: three experiments in one command each, where the previous three cost a rebuild and a
+revert apiece. The remaining question is answerable by one more mode - write `S_GPROC32_ID` and a minimal type stream
+- which is `A3` arriving early rather than another guess.
+
+A2's code is not in this commit; the tool, its substitution mode, and this measurement are. `--self-test` green,
+246 unit tests, fmt and clippy clean.
+
 ### M249 - 2026-12-01 - three defects in the tool, and the experiment it must not run
 
 The splice tool was reviewed by using it, and using it found more than reading it had.
