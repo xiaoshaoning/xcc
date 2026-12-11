@@ -852,6 +852,38 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M252 - 2026-12-01 - a fabricated stream that was measured wrong, and the control that said so
+
+The next hypothesis was cheap and had not been tried: `link.exe` reconciles CodeView records against the object's
+**sections**, and every `S_GPROC32` this compiler writes carries `segment = 0`, which means "no section". A record
+that names no section is a plausible thing for a linker to call corrupt.
+
+Testing it needed an object with our symbols, and the compiler's symbol code is parked - so the tool grew a
+`--fabricate` mode: build the records in Python from the measured layout, splice them into any object, and let the
+segment be a parameter. Three runs, three answers:
+
+```text
+corrupt | fabricated symbols, segment=0
+corrupt | fabricated symbols, segment=1
+corrupt | fabricated symbols, segment=9
+```
+
+**And a control that makes those three worthless**: the same fabricated stream inside `cl.exe`'s object, and inside
+`clang-cl`'s, is *also* corrupt. So the records the mode builds are invalid in their own right, and none of the three
+runs said anything about the segment. Without that control the result would have read as "the segment is not the
+cause" - a fact nothing measured.
+
+**The mode is deleted**, not fixed under time pressure. The suspect is inside `fabricated_symbols` itself - its
+padding arithmetic counts the length and kind fields twice when it pads, which is exactly the class of defect the
+real writer had (`M246`), and an experiment tool that manufactures an invalid input is worse than the experiment not
+being run: it produces confident answers about the wrong object.
+
+**The segment hypothesis is therefore worth exactly what it was before: untested.** The next attempt should test it
+with a *writer* that is known good - the parked compiler code, restored and changed in one field - rather than with a
+second implementation of the same format, which is how the tool became a source of invalid input in the first place.
+
+`--self-test` green; no compiler code changed.
+
 ### M251 review 2 - 2026-12-01 - the release's own numbers, and a tag that cannot be corrected
 
 `v0.1.28` shipped with two countable claims in it, and one of them disagreed with the audit.
