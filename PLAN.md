@@ -2054,12 +2054,15 @@ empty before CodeView is built on it.
       remaining question is not a field but the records **as a set**, and the instrument it needs is a minimal
       stream grown one record at a time inside `cl.exe`'s own object.
 
-      **Parked on demand, not on difficulty.** The trigger is a machine with Visual Studio or WinDbg that wants to
-      open an xcc-built image: `A1` already gives it a line table, and function and variable records are worth
-      building when something can read them. The evidence and every exclusion are in `AUDIT` `M246`-`M251`, so the
-      next attempt starts from them rather than from the format.
+      **Not pursued** (`M254`), which is a stronger statement than "parked": nine experiments have not found why
+      `link.exe` rejects the records, and the one capability this milestone can verify end to end - the line table -
+      is shipped and now **gated by a test that links an object with `link.exe` and reads the PDB back**
+      (`crates/xcc/tests/codeview.rs`). Two things would reopen it, and both are named rather than hoped for: a
+      minimal-stream instrument (grow a stream one record at a time inside `cl.exe`'s own object, half a day, every
+      step starting clean), or a person with Visual Studio saying whether the PDB is usable despite the warning.
+      The evidence and every exclusion are in `AUDIT` `M246`-`M253`.
 - [ ] **A3** `.debug$T`: the structured types, `LF_PROCEDURE`, `LF_ARGLIST`, `LF_STRUCTURE`, `LF_POINTER`, with
-      forward references where a type refers to itself. **Parked with `A2`, and no longer a prerequisite for it**:
+      forward references where a type refers to itself. **Not pursued with `A2`, and no longer a prerequisite for it**:
       the type stream was the stated reason `A2` came second, and `M251` measured that a valid type stream does not
       make `link.exe` accept our symbols.
       Gate: `llvm-pdbutil dump --obj --types` on our object and on `clang-cl /Z7`'s object agree on the *records we

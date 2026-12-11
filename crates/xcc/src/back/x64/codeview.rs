@@ -56,6 +56,7 @@ pub(super) fn section(files: &[SourceFile], lines: &[Line], code_size: u32) -> V
     push(&mut bytes, DEBUG_S_FILECHKSMS, &checksums);
     let code = line_entries(lines, &file_ids, code_size);
     push(&mut bytes, DEBUG_S_LINES, &code);
+
     bytes
 }
 

@@ -852,6 +852,36 @@ are the lowered value's location (regalloc answers it), the operation-range-to-a
 `.debug_loc` section, and the gate - `gdb` printing a promoted local, `7` after its definition and "not available"
 before it.
 
+### M254 - 2026-12-01 - A1 gets the gate it never had, and A2 stops being "parked"
+
+**The gate.** Every A1 claim lived in a transcript, and `M227`'s review had already said what a transcript is worth:
+it proves the feature worked once, by hand. `crates/xcc/tests/codeview.rs` compiles a fixture with `debug_info`,
+writes the object, runs **Microsoft's** `link.exe -DEBUG` on it, and runs `llvm-pdbutil dump -l` on the PDB the
+linker produced, asserting our file name and our line entries.
+
+It is a gate and not a formality, checked both ways before it was committed:
+
+```text
+as committed                                          -> "A1's gate: link.exe accepted the object and the PDB carries our line table"
+with the line subsection removed                      -> FAILED: "the PDB's line table does not name our source"
+```
+
+**Three states, not two.** `link.exe` and `llvm-pdbutil` need a Visual Studio install and an LLVM build; a machine
+without them cannot check CodeView, so the test prints `SKIPPED:` and **names the tool it could not find**. A tool
+that is present and answers wrongly **fails**. That is the SDK rule from `real.rs` applied to a different oracle -
+absence skips loudly, presence is held to the claim - and it is the reason the skip cannot be read as a pass.
+
+**And the park becomes a decision.** `PLAN` said `A2` was "parked on demand", which implies someone may come back to
+it. Nine experiments across `M246`-`M253` have not found why the linker rejects the records, the one capability this
+milestone can verify end to end is shipped *and now gated*, and the honest word is **not pursued**. The two things
+that would reopen it are named in the plan rather than hoped for: the minimal-stream instrument, or a person with
+Visual Studio. A milestone that is parked forever and one that is being worked on look identical in a checklist, and
+only one of them is true.
+
+**What the nine experiments were worth**: seven field-level exclusions, a tool whose self-test proves its own answers
+can be wrong, and four occasions where a control caught a void measurement before it became a finding. The capability
+is missing; the knowledge is not, and it is in `AUDIT` where the next attempt will look.
+
 ### M253 - 2026-12-01 - two more fields excluded, this time with the writer that is known good
 
 `M252` said the segment hypothesis should be tested with the compiler's own writer rather than a second
